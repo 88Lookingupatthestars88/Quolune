@@ -43,6 +43,8 @@ data class BookMeta(
     val hearCh: Int = 0,
     val hearOff: Int = 0,
     val heard: Boolean = false,
+    /** 最后一次开口是什么时候。书库顶上那张卡按它挑书，不按打开过。 */
+    val heardAt: Long = 0L,
     val progress: Float = 0f,
     val tintSeed: Int = 0,
     /** 用户自己选的封面图，存在 files/covers 下。空 = 用书名生成的那块布面。 */
@@ -101,9 +103,11 @@ class Shelf(ctx: Context) {
         } ?: return emptyList()
         if (files.isEmpty()) return emptyList()
         val out = ArrayList<BookMeta>(files.size)
-        files.forEach { f ->
+        files.forEach { f0 ->
+            /* 库里只留 txt。半路被打断、剩下一份 epub 的，这里补展开；展开不出来就原样留着。 */
+            val f = if (f0.name.endsWith(".epub", true)) expand(f0) ?: f0 else f0
             /* 书架是重建出来的，编码也得在这时候定下来，否则书名读出来是乱码。 */
-            runCatching { Codec.rewrite(f) }
+            if (!f.name.endsWith(".epub", true)) runCatching { Codec.rewrite(f) }
             /* 文件名就是 id（收书时是 id.ext 这么起的），拿它跟旧存档、句库、签子对得上。 */
             val id = f.name.substringBeforeLast('.')
             if (id.isBlank()) return@forEach
@@ -206,6 +210,7 @@ class Shelf(ctx: Context) {
                 hearCh = num(o, "hearCh"),
                 hearOff = num(o, "hearOff"),
                 heard = bool(o, "heard"),
+                heardAt = lon(o, "heardAt"),
                 progress = flt(o, "progress"),
                 tintSeed = num(o, "tintSeed"),
                 cover = str(o, "cover"),
@@ -321,7 +326,10 @@ class Shelf(ctx: Context) {
         val i = list.indexOfFirst { it.id == id }
         if (i >= 0) {
             val before = list[i]
-            list[i] = before.copy(hearCh = chapter, hearOff = offset, heard = true)
+            list[i] = before.copy(
+                hearCh = chapter, hearOff = offset, heard = true,
+                heardAt = System.currentTimeMillis(),
+            )
             save(list)
             /* 换章、第一次开口：这两下要经得起进程被杀，同步落盘。 */
             if (before.hearCh != chapter || !before.heard) {
@@ -451,11 +459,43 @@ class Shelf(ctx: Context) {
         File(ctx.filesDir, "covers").apply { mkdirs() }
 
 
+    /**
+     * 把 `books/` 里那份 epub 展开成同名的 txt，zip 删掉。返回落盘的 txt。
+     * 解不开、展开出来没有正文、写不进去，都返回 null，zip 原样留着。调用方是收书、[rebuild] 与 [read]。
+     */
+    fun expand(epub: File): File? {
+        val text = runCatching { Parse.epubText(epub) }.getOrNull() ?: return null
+        if (Parse.countChars(text) < 100) return null
+        val dst = File(dir, epub.name.substringBeforeLast('.') + ".txt")
+        val tmp = File(dir, dst.name + ".part")
+        val ok = runCatching {
+            tmp.writeText(text, Charsets.UTF_8)
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, true)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            runCatching { tmp.delete() }
+            return null
+        }
+        epub.delete()
+        return dst
+    }
+
     /** 整本正文。第一件事是把文件落成 UTF-8：导入时判对的编码，之前没传给这里。 */
     fun read(id: String): String? {
         val meta = all().firstOrNull { it.id == id } ?: return null
         val f = File(meta.path)
         if (!f.exists()) return null
+        /* epub 是 zip，转码转一次就再也回不来。碰到就展开成 txt，换掉这条记录。 */
+        if (f.name.endsWith(".epub", true)) {
+            val txt = expand(f) ?: return null
+            Chapters.drop(ctx, id)
+            update(meta.copy(path = txt.absolutePath, bytes = txt.length()))
+            return runCatching { txt.readText() }.getOrNull()
+        }
         val done = runCatching { Codec.rewrite(f) }.getOrNull()
         /* 文件被重写过，字符偏移全变了，目录得作废重切。 */
         if (done != null && done.changed) Chapters.drop(ctx, id)

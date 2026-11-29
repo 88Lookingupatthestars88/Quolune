@@ -17,7 +17,7 @@ data class Quote(
     val text: String,
 )
 
-/** 这本书里谁说了哪些话。和角色表分开存：角色表是用户的东西，句库是正文的索引，丢了能重建。 */
+/** 这本书里谁说了哪些话。和角色表分开存：角色表是配置，句库是正文的索引，丢了能重建。 */
 object Lines {
 
     /** 「没认出是谁说的」那一格。用控制字符当键：正文里的名字不可能带它，所以它不会跟任何一个角色撞。 */
@@ -27,9 +27,9 @@ object Lines {
     fun label(name: String): String = if (name == UNSURE) "没认出是谁说的" else name
 
     /**
-* 句库的版本。认人的判据、存法一改就加一 —— 老书进书架会重扫。
+* 句库版本。判据或存法一改就加一，老书进书架重扫。
 */
-    const val LINES_VER = 13
+    const val LINES_VER = 14
 
     /** 句库改过几次。界面拿它当 remember 的键：重扫完、删书、补建都要重算一次「没认出还有几句」。 */
     val tick = androidx.compose.runtime.mutableIntStateOf(0)
@@ -54,6 +54,7 @@ object Lines {
         if (!f.exists() || f.length() <= 2) return false
         val v = runCatching { File(d, "ver").readText().trim().toInt() }.getOrNull() ?: 0
         if (v != LINES_VER) return false
+        if (!Who.has(ctx, bookId)) return false
         if (names == null) return true
         val built = runCatching {
             JsonParser.parseString(f.readText()).asJsonObject.getAsJsonArray(NAMES)
@@ -68,7 +69,15 @@ object Lines {
         head.remove(bookId)
         chap.clear()
         tick.intValue++
+        Who.drop(ctx, bookId)
         runCatching { dir(ctx, bookId).deleteRecursively() }
+    }
+
+    /** 账展开完了：句数换成新的那一份，按章分好的旧账作废。调用方 [Who.derive]。 */
+    fun reset(bookId: String, cnt: Map<String, Int>) {
+        head[bookId] = cnt.toMap()
+        chap.clear()
+        tick.intValue++
     }
 
     /** 名字 → 总句数。索引里没有就是 0。 */
@@ -92,12 +101,12 @@ object Lines {
         return m
     }
 
-    private fun fileOf(ctx: Context, bookId: String, name: String): File =
+    internal fun file(ctx: Context, bookId: String, name: String): File =
         File(dir(ctx, bookId), Integer.toHexString(name.hashCode()) + ".jsonl")
 
     /** 这个人的全部话，按章、按位置排好。 */
     fun of(ctx: Context, bookId: String, name: String): List<Quote> {
-        /* 先试二进制索引。旧书还没建索引，走 readLines 逐行读 —— 结果一样，只是慢一点。 */
+        /* 先读二进制索引，没有就逐行读 jsonl。 */
         runCatching {
             val t = LineIndex.of(ctx, bookId, name)
             if (t != null) {
@@ -114,7 +123,7 @@ object Lines {
 
     /** 逐行读 jsonl。索引还没建的时候走这条。 */
     private fun readLines(ctx: Context, bookId: String, name: String): List<Quote> {
-        val f = fileOf(ctx, bookId, name)
+        val f = file(ctx, bookId, name)
         if (!f.exists()) return emptyList()
         val out = ArrayList<Quote>(256)
         runCatching {
@@ -136,7 +145,7 @@ object Lines {
 
     // ── 建库 ────────────────────────────────────────────────
 
-    /** 只读头几句。挑「发哪一句给他看」不需要他那三百句 —— 头五句里挑最长的那句就够。 */
+    /** 头几句。挑台词样例只用到 longest 那条。 */
     fun head(ctx: Context, bookId: String, name: String, n: Int = 5): List<Quote> {
         runCatching {
             val t = LineIndex.of(ctx, bookId, name)
@@ -147,7 +156,7 @@ object Lines {
                 return out
             }
         }
-        val f = fileOf(ctx, bookId, name)
+        val f = file(ctx, bookId, name)
         if (!f.exists()) return emptyList()
         val out = ArrayList<Quote>(n)
         runCatching {
@@ -202,16 +211,11 @@ object Lines {
         text: String,
         chapters: List<Chapter>,
         cb: CastBook,
-        /** 用户手划过的句子。重扫时照旧归他，不然划过的那几千句会退回「没认出」。 */
         pins: List<Pin> = emptyList(),
         onEach: ((Int, Int) -> Unit)? = null,
     ): Int {
         val d = dir(ctx, bookId)
         if (!d.exists()) d.mkdirs()
-        /* 重扫先清文件和二进制索引，不然读到的还是上一次的句子。 */
-        runCatching {
-            d.listFiles()?.forEach { if (it.name.endsWith(".jsonl") || it.name.endsWith(".idx")) it.delete() }
-        }
 
         val names = namesOf(cb)
         /* 认人用全量名单，落库才按当前名单收口。 */
@@ -229,66 +233,29 @@ object Lines {
         selfMem[bookId] = self
 
         val prof = profileOf(cb, every, self, includeOff = true)
-        val buf = HashMap<String, StringBuilder>(names.size * 2)
-        val cnt = HashMap<String, Int>(names.size * 2)
-
-        fun flush() {
-            buf.forEach { (who, sb) ->
-                val f = fileOf(ctx, bookId, who)
-                runCatching {
-                    java.io.FileOutputStream(f, f.exists()).use { o ->
-                        o.write(sb.toString().toByteArray(Charsets.UTF_8))
-                    }
-                }
-                sb.setLength(0)
-            }
-        }
-
+        val said = ArrayList<Said>(4096)
         val n = chapters.size
         chapters.forEachIndexed { i, c ->
             val a0 = c.start.coerceIn(0, text.length)
             val b0 = c.end.coerceIn(0, text.length)
             if (b0 > a0) {
-                val body = text.substring(a0, b0)
-                val pinAt = pins.filter { it.ch == i }.associate { it.at to it.who }
-                Cast.plan(body, prof, 0, pinAt).forEach { ln ->
+                Cast.plan(text.substring(a0, b0), prof, 0).forEach { ln ->
                     if (!ln.isDialog || ln.srcStart < 0) return@forEach
-                    /* 拟声、单字应声不是话，谁说的都不记 —— 混进来只会把真句子埋掉。 */
+                    /* 拟声与单字应声不进账。 */
                     if (isNoise(ln.text)) return@forEach
-                    /* 删掉的人（在 off 里）的话进「没认出」—— 名单上已经没有他，这句没人接。 */
+                    /* off 里的人在账上算「没认出」，不转给别人。 */
                     val got0 = ln.speaker.ifBlank { UNSURE }
                     val who = if (got0 in banned) UNSURE else got0
-                    buf.getOrPut(who) { StringBuilder(1 shl 12) }
-                        .append(i).append('\t').append(ln.srcStart).append('\t')
-                        .append(ln.text.take(120).replace('\t', ' ')).append('\n')
-                    cnt[who] = (cnt[who] ?: 0) + 1
+                    said += Said(i, ln.srcStart, who, ln.text.take(120))
                 }
             }
-            if (i % 20 == 19) flush()
             onEach?.invoke(i + 1, n)
         }
-        flush()
-
-        val idx = com.google.gson.JsonObject()
-        cnt.forEach { (k, v) -> idx.addProperty(k, v) }
-        val arr = com.google.gson.JsonArray()
-        names.forEach { arr.add(it) }
-        idx.add(NAMES, arr)
-        runCatching { File(d, "index.json").writeText(idx.toString()) }
-        runCatching { File(d, "ver").writeText(LINES_VER.toString()) }
-        head[bookId] = cnt.toMap()
-        /* 老账作废：按章分好的那份是在旧句库上算的。 */
-        chap.clear()
-        tick.intValue++
-
-        /* 顺手给每个人落一份二进制索引。 */
-        runCatching {
-            cnt.forEach { (who, _) -> LineIndex.write(ctx, bookId, who, readLines(ctx, bookId, who)) }
-        }
-        return cnt.values.sum()
+        Who.write(ctx, bookId, said)
+        Who.derive(ctx, bookId, said, names)
+        return said.size
     }
 
-    /** 名单：勾上的人；一个都没勾就用角色表里那几个。 */
     /** 这本书数出来过的全部名字：勾上的、没勾的、删掉的，连别名。 */
     private fun allNamesOf(cb: CastBook): List<String> {
         val out = LinkedHashSet<String>(cb.pool.size * 3 + cb.off.size)
@@ -405,60 +372,46 @@ object Lines {
 
     private val selfMem = HashMap<String, Map<String, String>>()
 
+    /** 建账时名单上是谁。账改过之后还要照旧写回去，不然 [has] 会以为这本书该重扫。 */
+    private fun builtNames(ctx: Context, bookId: String): List<String> =
+        runCatching {
+            JsonParser.parseString(File(dir(ctx, bookId), "index.json").readText()).asJsonObject
+                .getAsJsonArray(NAMES)?.mapNotNull { runCatching { it.asString }.getOrNull() }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+    private fun key(ch: Int, at: Int): Long = ch.toLong() * 100_000_000L + at
+
     /**
-* 单独给一个人补扫。
-*
-* @return 他的全部话（含原有的）。
-*/
-    /**
-* 把一个人从句库里摘掉：他的话并进「没认出」，他那两份文件删掉。
-*
-* @return 并进「没认出」的句数
-*/
+     * 把一个人从账上摘掉：他那几句归「没认出」，别人一个都不接。
+     *
+     * 只改账，不重扫。
+     *
+     * @return 改了归属的句数
+     */
     fun evict(ctx: Context, bookId: String, name: String): Int {
         if (name.isBlank() || name == UNSURE) return 0
-        if (!dir(ctx, bookId).exists()) return 0
-        val mine = readLines(ctx, bookId, name)
-        runCatching { fileOf(ctx, bookId, name).delete() }
+        if (!Who.has(ctx, bookId)) return 0
+        var n = 0
+        val next = Who.of(ctx, bookId).map { s ->
+            if (s.who == name) { n++; s.copy(who = UNSURE) } else s
+        }
+        if (n > 0) {
+            Who.write(ctx, bookId, next)
+            Who.derive(ctx, bookId, next, builtNames(ctx, bookId))
+        }
+        runCatching { file(ctx, bookId, name).delete() }
         LineIndex.drop(ctx, bookId, name)
-        if (mine.isNotEmpty()) {
-            runCatching {
-                java.io.BufferedOutputStream(
-                    java.io.FileOutputStream(fileOf(ctx, bookId, UNSURE), true),
-                ).use { o ->
-                    mine.forEach { q ->
-                        val ln = q.ch.toString() + '\t' + q.at + '\t' + q.text.replace('\t', ' ') + '\n'
-                        o.write(ln.toByteArray(Charsets.UTF_8))
-                    }
-                }
-            }
-            LineIndex.drop(ctx, bookId, UNSURE)
-        }
-        tally(ctx, bookId, name, mine.size)
-        head.remove(bookId)
-        chap.clear()
-        tick.intValue++
-        return mine.size
+        return n
     }
 
-    /** 改 index.json：他的话记进「没认出」，名字从建库名单里摘掉。 */
-    private fun tally(ctx: Context, bookId: String, name: String, n: Int) {
-        val f = File(dir(ctx, bookId), "index.json")
-        val root = runCatching { JsonParser.parseString(f.readText()).asJsonObject }
-            .getOrElse { com.google.gson.JsonObject() }
-        if (n > 0) root.addProperty(UNSURE, (runCatching { root.get(UNSURE).asInt }.getOrNull() ?: 0) + n)
-        root.remove(name)
-        val arr = com.google.gson.JsonArray()
-        runCatching {
-            root.getAsJsonArray(NAMES)?.forEach { e ->
-                runCatching { e.asString }.getOrNull()?.let { if (it != name) arr.add(it) }
-            }
-        }
-        root.add(NAMES, arr)
-        runCatching { f.writeText(root.toString()) }
-    }
-
-    /** 补扫一个人，返回他的全部台词。 */
+    /**
+     * 加一个人，或者给一个人补扫：只把他判中的那些句子从原主名下拿过来。
+     *
+     * 判给别人的句子原地不动。
+     *
+     * @return 他名下现在的全部句数
+     */
     fun addOne(
         ctx: Context,
         bookId: String,
@@ -468,7 +421,34 @@ object Lines {
         name: String,
     ): List<Quote> {
         if (name.isBlank()) return emptyList()
-        build(ctx, bookId, text, chapters, cb, cb.pins)
+        if (!Who.has(ctx, bookId)) {
+            build(ctx, bookId, text, chapters, cb)
+            return of(ctx, bookId, name)
+        }
+        val every = allNamesOf(cb)
+        val prof = profileOf(cb, every, selfOf(ctx, bookId), includeOff = true)
+        val got = LinkedHashMap<Long, Said>(256)
+        chapters.forEachIndexed { i, c ->
+            val a0 = c.start.coerceIn(0, text.length)
+            val b0 = c.end.coerceIn(0, text.length)
+            if (b0 <= a0) return@forEachIndexed
+            Cast.plan(text.substring(a0, b0), prof, 0).forEach { ln ->
+                if (!ln.isDialog || ln.srcStart < 0) return@forEach
+                if (ln.speaker != name) return@forEach
+                if (isNoise(ln.text)) return@forEach
+                got[key(i, ln.srcStart)] = Said(i, ln.srcStart, name, ln.text.take(120))
+            }
+        }
+        if (got.isEmpty()) return emptyList()
+        val old = Who.of(ctx, bookId)
+        val next = old.mapTo(ArrayList<Said>(old.size + got.size)) { s ->
+            if (s.who == name) s else got[key(s.ch, s.at)] ?: s
+        }
+        val have = HashSet<Long>(next.size * 2)
+        next.forEach { have += key(it.ch, it.at) }
+        got.forEach { (k, v) -> if (k !in have) next += v }
+        Who.write(ctx, bookId, next)
+        Who.derive(ctx, bookId, next, builtNames(ctx, bookId))
         return of(ctx, bookId, name)
     }
 
@@ -708,7 +688,7 @@ object Lines {
     }
 }
 
-/** 单句改派。用户看见「这句其实是老王说的」，就把它从老李那儿划到老王名下。 */
+/** 单句改派。把一句从原主名下划给别人，读的时候盖在账上。 */
 data class Pin(
     val ch: Int,
     val at: Int,

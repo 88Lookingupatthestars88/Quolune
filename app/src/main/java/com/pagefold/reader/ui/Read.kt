@@ -1168,6 +1168,10 @@ fun ReadScreen(
             com.pagefold.reader.book.Marks.dropBook(book.id)
         }
     }
+    /* 这本书的账。名字签、朗读的说话人都照它来 —— 句库怎么写的，正文就怎么显示。 */
+    val whoMap = remember(book.id, castKey, com.pagefold.reader.book.Lines.tick.intValue) {
+        com.pagefold.reader.book.Who.byChapter(app, book.id)
+    }
     val markTick = com.pagefold.reader.book.Marks.tick()
     fun tagOf(k: Int): java.util.SortedMap<Int, String>? =
         if (markOn) com.pagefold.reader.book.Marks.get(com.pagefold.reader.book.Marks.key(book.id, castKey, k))
@@ -1204,7 +1208,7 @@ fun ReadScreen(
             if (!com.pagefold.reader.book.Marks.claim(mk)) continue
             val body = try {
                 withContext(Dispatchers.Default) {
-                    runCatching { cutMarks(t, chapters[k], cb, prof, k) }
+                    runCatching { cutMarks(t, chapters[k], cb, prof, k, whoMap[k].orEmpty()) }
                         .getOrDefault(java.util.TreeMap())
                 }
             } finally {
@@ -1247,7 +1251,7 @@ fun ReadScreen(
         return tagOf(lo)?.get(abs)
     }
 
-    val feed = remember(full, chapters, bookNow.castJson, castVer, settings.castJson, settings.rulesJson, effNow.chunkChars) {
+    val feed = remember(full, chapters, bookNow.castJson, castVer, whoMap, settings.castJson, settings.rulesJson, effNow.chunkChars) {
         val t = full ?: ""
         val cache = LinkedHashMap<Int, List<Line>>()
         val p = profileOf(app, bookNow, effNow)
@@ -1264,9 +1268,13 @@ fun ReadScreen(
                         t.substring(c.start.coerceIn(0, t.length), c.end.coerceIn(0, t.length))
                     val ls = if (text.isBlank()) emptyList() else
                         withContext(Dispatchers.Default) {
-                            /* 单句改派要跟着念的那条路走。 */
+                            /* 单句改派和账都要跟着念的那条路走。 */
                             val pins = cbMark.pins.filter { it.ch == i }.associate { it.at to it.who }
-                            Cast.plan(text, p, chunk, pins)
+                            val row = whoMap[i]
+                            Cast.plan(text, p, chunk).map { ln ->
+                                val got = pins[ln.srcStart] ?: row?.get(ln.srcStart) ?: return@map ln
+                                ln.copy(speaker = if (got == com.pagefold.reader.book.Lines.UNSURE) "" else got)
+                            }
                         }
                     if (cache.size > 6) cache.clear()
                     cache[i] = ls
@@ -1427,6 +1435,85 @@ fun ReadScreen(
         return if (same) Triple(hCh, hOff, true) else Triple(ch, head, false)
     }
 
+    /** 把画面挪到 abs 那一句上。翻页那一档换页，滚动那一档滚到那一块。 */
+    fun followLine(a2: Atlas, cc: ChapterCache, c: Int, abs: Int) {
+        if (c !in chapters.indices) return
+        if (effNow.turn == TurnMode.FLIP) {
+            val ld = cc.laid(c)
+            page = cc.pageOf(c, ld.rendered(abs)).coerceAtLeast(0)
+            wantPage = -1
+        } else {
+            autoScroll = true
+            scope.launch {
+                runCatching { list.scrollToItem(a2.blockOf(abs)) }
+                delay(120)
+                autoScroll = false
+            }
+        }
+    }
+
+    /** 没有这一场的时候，按正文的句子走一步。跨章就翻到邻章的头一句或末一句。 */
+    fun stepLocal(delta: Int) {
+        val a2 = atlas ?: return
+        val cc = cacheRef ?: return
+        scope.launch {
+            var c = earCh.takeIf { it in chapters.indices } ?: ch
+            var base = if (earCh == c && earOff >= 0) earOff else {
+                val pgs = cc.pages(c)
+                val pg = pgs.getOrNull(page.coerceIn(0, (pgs.size - 1).coerceAtLeast(0)))
+                if (pg == null) 0 else cc.laid(c).relIn(pg.start)
+            }
+            var raw = withContext(Dispatchers.IO) { feed.linesOf(c) }
+            if (raw.isEmpty()) return@launch
+            var sents = withContext(Dispatchers.Default) {
+                com.pagefold.reader.book.Sentences.of(raw)
+            }
+            if (sents.isEmpty()) return@launch
+            var i = com.pagefold.reader.book.Sentences.at(sents, base) + delta
+            if (i < 0) {
+                if (c <= 0) return@launch
+                c -= 1
+                raw = withContext(Dispatchers.IO) { feed.linesOf(c) }
+                sents = withContext(Dispatchers.Default) {
+                    com.pagefold.reader.book.Sentences.of(raw)
+                }
+                if (sents.isEmpty()) return@launch
+                i = sents.size - 1
+            } else if (i >= sents.size) {
+                if (c + 1 >= chapters.size) return@launch
+                c += 1
+                raw = withContext(Dispatchers.IO) { feed.linesOf(c) }
+                sents = withContext(Dispatchers.Default) {
+                    com.pagefold.reader.book.Sentences.of(raw)
+                }
+                if (sents.isEmpty()) return@launch
+                i = 0
+            }
+            val want = sents[i]
+            earCh = c
+            earOff = want.srcStart
+            app.shelf.hear(book.id, c, want.srcStart)
+            BookPlayer.forgetSeat()
+            if (c != ch) {
+                ch = c
+                restoreAt = want.srcStart
+                wantPage = 0
+            }
+            followLine(a2, cc, c, a2.chStart.getOrElse(c) { 0 } + want.srcStart)
+        }
+    }
+
+    /** 上一句 / 下一句。这一场还在就交给播放器，它只挪位置不出声；已经不听了就在正文里走一步。 */
+    fun stepLine(delta: Int) {
+        val live = BookPlayer.flow.value
+        if (live.total > 0 && live.book == bookNow.title && BookPlayer.holder != null) {
+            /* 画面由跟读那条带过去，它盯着 srcStart。 */
+            BookPlayer.holder?.seekLine(delta)
+            return
+        }
+        stepLocal(delta)
+    }
+
     /** 开口。眼睛还在耳朵那一页就续这一场，否则从这一页的头一个字起一场新的。 */
     fun startListen() {
         val (c0, r0, same) = listenPoint()
@@ -1449,20 +1536,23 @@ fun ReadScreen(
         startListen()
     }
 
-    /* 不听了的时候翻到别处：把耳朵挪到眼睛这一页的开头，下次点继续从这儿开口。 */
-    LaunchedEffect(playing, ch, page, atlas, placed) {
-        if (playing || !armed || !placed) return@LaunchedEffect
+    /* 不听了之后翻页：耳朵跟到这一页开头。没翻页不动。 */
+    var landAt by remember(book.id) { mutableStateOf(0 to 0) }
+    LaunchedEffect(ps.total, ch, page, atlas, placed) {
+        if (!armed || !placed) return@LaunchedEffect
+        /* 还有这一场：暂停也好、在念也好，听的位置都不跟着眼睛走。 */
+        if (ps.total > 0) { landAt = ch to page; return@LaunchedEffect }
         val a2 = atlas ?: return@LaunchedEffect
         val cc = cacheRef ?: return@LaunchedEffect
+        if (landAt == (ch to page)) return@LaunchedEffect
+        landAt = ch to page
         val pgs = cc.pages(ch)
         val pg = pgs.getOrNull(page.coerceIn(0, (pgs.size - 1).coerceAtLeast(0))) ?: return@LaunchedEffect
         val head = cc.laid(ch).relIn(pg.start)
-        val (hCh, _, same) = listenPoint()
-        /* 眼睛还在耳朵那一页：这一页中间停过的位置要留着，别挪到页首。 */
-        if (same && hCh == ch) return@LaunchedEffect
         earCh = ch
         earOff = head
         app.shelf.hear(book.id, ch, head)
+        BookPlayer.forgetSeat()
     }
 
     /* 换翻法：左右翻 ↔ 上下滚。 */
@@ -1511,17 +1601,17 @@ fun ReadScreen(
     // 这一段是不是「我这本书在念」。念的是别人的书，就别在自己身上画高亮 ——
     // 不然会出现「高亮在这一段，声音还是上一本」。
     val mine = ps.book.isNotEmpty() && ps.book == bookNow.title
-    val hlFrom by remember(ps.srcStart, ps.chapter, atlas, playing, mine) {
+    val hlFrom by remember(ps.srcStart, ps.chapter, ps.total, atlas, mine) {
         derivedStateOf {
             val a = atlas
-            if (a == null || !playing || !mine || ps.srcStart < 0) -1
+            if (a == null || ps.total <= 0 || !mine || ps.srcStart < 0) -1
             else (a.chStart.getOrElse(ps.chapter) { 0 } + ps.srcStart).coerceIn(0, a.text.length)
         }
     }
-    val hlTo by remember(ps.srcEnd, ps.chapter, atlas, playing) {
+    val hlTo by remember(ps.srcEnd, ps.chapter, ps.total, atlas, mine) {
         derivedStateOf {
             val a = atlas
-            if (a == null || !playing || !mine || ps.srcEnd <= ps.srcStart) -1
+            if (a == null || ps.total <= 0 || !mine || ps.srcEnd <= ps.srcStart) -1
             else (a.chStart.getOrElse(ps.chapter) { 0 } + ps.srcEnd).coerceIn(0, a.text.length)
         }
     }
@@ -1893,8 +1983,8 @@ fun ReadScreen(
                             if (laidMap.size > 28) laidMap.clear()
                         }
 
-                        LaunchedEffect(playing, list, bookNow.title) {
-                            if (!playing) return@LaunchedEffect
+                        LaunchedEffect(playing, ps.total, list, bookNow.title) {
+                            if (ps.total <= 0) return@LaunchedEffect
                             /* 这一条必须「怎么着都还活着」。 */
                             while (isActive) {
                                 try {
@@ -2046,8 +2136,8 @@ fun ReadScreen(
                         if (playing) scope.launch { beginAt(app, feed, ch, 0, effNow, bookNow.tuneJson) }
                     }
                 },
-                onPrevLine = { BookPlayer.holder?.seekLine(-1) },
-                onNextLine = { BookPlayer.holder?.seekLine(1) },
+                onPrevLine = { stepLine(-1) },
+                onNextLine = { stepLine(1) },
                 onPlay = {
                     if (playing) BookPlayer.holder?.pauseNow()
                     else {
@@ -2894,7 +2984,7 @@ private fun BookSetSheet(
         title = "这一本怎么读",
         sub = title,
         onClose = { shut() },
-        /* 半屏往上一点。用户的原话：「再稍微往上一点，到 65% 的状态就可以，不然太低了」。 */
+        /* 这张纸比别的矮一截：0.65 屏。 */
         maxFraction = 0.65f,
         heightFraction = 0.65f,
         scroll = false,
@@ -3796,20 +3886,23 @@ private fun cutMarks(
     cb: com.pagefold.reader.book.CastBook,
     prof: CastProfile,
     ch: Int,
+    /** 这本书的账：章内偏移 → 归谁。空 = 还没建过账，按现算那一份。 */
+    who: Map<Int, String>,
 ): java.util.TreeMap<Int, String> {
     val out = java.util.TreeMap<Int, String>()
     val s0 = c.start.coerceIn(0, t.length)
     val s1 = minOf(c.end.coerceIn(0, t.length), s0 + MARK_CAP)
     if (s1 <= s0) return out
     val cut = t.substring(s0, s1)
-    val pins = cb.pins.filter { it.ch == ch }.associate { it.at to it.who }
-    Cast.plan(cut, prof, 0, pins)
+    Cast.plan(cut, prof, 0)
         .filter { it.isDialog }
         .forEach { ln ->
             if (ln.srcStart !in cut.indices) return@forEach
-            val who = cb.pinAt(ch, ln.srcStart)?.who ?: ln.speaker
+            val got = cb.pinAt(ch, ln.srcStart)?.who
+                ?: who[ln.srcStart]
+                ?: ln.speaker
             /* 认不出来也挂一个，点它就能指给谁。 */
-            out[s0 + ln.srcStart] = if (who.isBlank()) UNKNOWN else who
+            out[s0 + ln.srcStart] = if (got.isBlank() || got == com.pagefold.reader.book.Lines.UNSURE) UNKNOWN else got
         }
     return out
 }

@@ -24,10 +24,16 @@ object Shortcuts {
 
     fun refresh(ctx: Context, force: Boolean = false) {
         val app = ctx.applicationContext as? App ?: return
-        val b = app.shelf.all().maxByOrNull { it.openedAt } ?: return
+        /* 「接着听」按耳朵挑书。 */
+        val b = app.shelf.all().maxByOrNull { maxOf(it.openedAt, it.heardAt) } ?: return
+        val heard = b.heard && b.heardAt >= b.openedAt
 
-        val at = if (b.chapterNo > 0) "第 ${b.chapterNo} 章" else "第 ${b.chapterIndex + 1} 节"
-        val key = b.id + "#" + b.chapterIndex
+        val at = when {
+            heard -> "第 ${b.hearCh + 1} 章"
+            b.chapterNo > 0 -> "第 ${b.chapterNo} 章"
+            else -> "第 ${b.chapterIndex + 1} 节"
+        }
+        val key = b.id + "#" + (if (heard) -b.hearCh - 1 else b.chapterIndex)
         val now = System.currentTimeMillis()
         if (!force && key == lastKey && now - lastAt < 60_000L) return
 

@@ -54,7 +54,7 @@ class Ban(
     extraVerb: List<String> = emptyList(),
     extraAdv: List<String> = emptyList(),
     extraTitle: List<String> = emptyList(),
-    /** 用户点掉的词。 */
+    /** 点掉的词。 */
     off: List<String> = emptyList(),
     /** 叫法 → 正名。「小陈」和「邮差小陈」是同一个人，配嗓子只认正名。 */
     val canon: Map<String, String> = emptyMap(),
@@ -1217,7 +1217,9 @@ object Look {
                 var q = p + 1
                 while (q < n && (text[q] == '\u3000' || text[q] == ' ')) q++
                 if (q >= n || !han(text[q])) { p++; continue }
-                for (L in 2..5) {
+                /* 先看「名字 + 状语 + 说类动词」，长的优先。 */
+                var hit = false
+                for (L in 5 downTo 2) {
                     val v = findAt(q, L)
                     if (v < 0) continue
                     var e = q + L
@@ -1232,7 +1234,46 @@ object Look {
                         known[v] = true
                         speechN[v]++
                         quoteN[v]++
+                        hit = true
                         if (samp[v].isNullOrEmpty()) sampleAt(p + 1).let { if (it.isNotEmpty()) samp[v] = it }
+                    }
+                }
+                /* 名字紧贴右引号、后面还挂着引号：这一段的对白归他。几个长度都成立时取最长的。 */
+                if (!hit) {
+                    var best = -1
+                    var bestLen = 0
+                    for (L in 2..5) {
+                        val v = findAt(q, L)
+                        if (v < 0 || L <= bestLen) continue
+                        var k2 = q + L
+                        var commas = 0
+                        var more = false
+                        val lim = minOf(n, k2 + 24)
+                        while (k2 < lim) {
+                            val c2 = text[k2]
+                            if (c2 == '\u201C' || c2 == '\u300C' || c2 == '\u300E' || c2 == '\u0022') {
+                                more = true
+                                break
+                            }
+                            if (c2 == '。' || c2 == '！' || c2 == '？' || c2 == '；' || c2 == '\n') break
+                            if (c2 == '，' || c2 == ',') {
+                                commas++
+                                if (commas > 2) break
+                            }
+                            k2++
+                        }
+                        /* 名字后面得是主语该有的样子：虚词、介词，或者直接起一个动词。 */
+                        val nx = if (q + L < n) text[q + L] else ' '
+                        if (more && (nx in PARTICLE || nx in PREP || nx in "从由往跟" || verbAt(q + L))) {
+                            best = v
+                            bestLen = L
+                        }
+                    }
+                    if (best >= 0) {
+                        known[best] = true
+                        speechN[best]++
+                        quoteN[best]++
+                        if (samp[best].isNullOrEmpty()) sampleAt(p + 1).let { if (it.isNotEmpty()) samp[best] = it }
                     }
                 }
                 p++

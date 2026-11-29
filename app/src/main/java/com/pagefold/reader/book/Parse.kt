@@ -122,9 +122,8 @@ object Parse {
     /** 读一本书并切好章。文件先就地转成 UTF-8。EPUB 例外，它本来就在内存里。 */
     fun load(file: File): Parsed {
         if (file.name.lowercase().endsWith(".epub")) {
-            val txt = normalize(epub(file))
-            val chs = split(txt)
-            return Parsed(countChars(txt), chs, "EPUB")
+            val txt = epubText(file)
+            return Parsed(countChars(txt), split(txt), "EPUB")
         }
         val enc = Codec.rewrite(file).name
         val s = scan(file)
@@ -311,41 +310,140 @@ object Parse {
 
     // ─────────── EPUB ───────────
 
-    /** EPUB 只取 xhtml 的文字，按文件名排序拼起来。够用，不实现完整 OPF 解析。 */
-    private fun epub(f: File): String {
-        val entries = LinkedHashMap<String, ByteArray>()
+    /** 目录页、封面页、版权页不是正文。 */
+    private val SIDE_PAGES =
+        setOf("nav", "toc", "contents", "cover", "titlepage", "title-page", "copyright", "colophon")
+
+    /**
+     * 把 epub 展开成一条纯文本：按 OPF 的 spine 顺序拼每个 xhtml。
+     * 解不开、zip 坏了、里头没有正文，都返回空串。调用方是 [Parse.load] 与 [book.Shelf.expand]。
+     */
+    fun epubText(f: File): String {
+        val pages = LinkedHashMap<String, ByteArray>()
+        val ops = ArrayList<Pair<String, ByteArray>>(2)
         runCatching {
             FileInputStream(f).use { ins ->
                 ZipInputStream(ins).use { zin ->
                     var e = zin.nextEntry
                     while (e != null) {
-                        val name = e.name.lowercase()
-                        if (!e.isDirectory && (name.endsWith(".xhtml") || name.endsWith(".html") || name.endsWith(".htm"))) {
-                            entries[e.name] = zin.readBytes()
+                        if (!e.isDirectory) {
+                            val n = e.name.lowercase()
+                            when {
+                                n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm") ->
+                                    pages[e.name] = zin.readBytes()
+                                n.endsWith(".opf") -> ops += e.name to zin.readBytes()
+                            }
                         }
                         e = zin.nextEntry
                     }
                 }
             }
-        }
+        }.onFailure { return "" }
+        if (pages.isEmpty()) return ""
+
+        /* spine 说了算：它写的是这本书的阅读顺序。读不到才退回按文件名排。 */
+        val order = ops.firstNotNullOfOrNull { (path, bytes) -> spine(path, bytes, pages.keys) }
+        val picked = order?.takeIf { it.isNotEmpty() }
+            ?: pages.keys.filterNot { sidePage(it) }.sorted()
+
         val sb = StringBuilder(1 shl 20)
-        entries.entries.sortedBy { it.key }.forEach { (_, bytes) ->
-            val html = Codec.text(bytes).first
+        for (name in picked) {
+            val html = Codec.text(pages[name] ?: continue).first
+            if (html.isBlank()) continue
             sb.append(stripHtml(html)).append("\n\n")
         }
         return if (sb.isBlank()) "" else normalize(sb.toString())
     }
 
+    /** 从一份 OPF 里读出 spine，换成一串 zip 内的完整文件名。读不出来返回 null。 */
+    private fun spine(opfPath: String, bytes: ByteArray, pages: Set<String>): List<String>? {
+        val xml = Codec.text(bytes).first
+        if (xml.isBlank()) return null
+        val item = Regex("""<item\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        val ref = Regex("""<itemref\b([^>]*)>""", RegexOption.IGNORE_CASE)
+
+        fun attr(tag: String, key: String): String? =
+            Regex("""\b$key\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+                .find(tag)?.groupValues?.get(1)
+
+        val href = HashMap<String, String>()
+        for (m in item.findAll(xml)) {
+            val tag = m.groupValues[1]
+            val id = attr(tag, "id") ?: continue
+            val full = resolve(opfPath, attr(tag, "href") ?: continue) ?: continue
+            href[id] = full
+        }
+        if (href.isEmpty()) return null
+
+        val out = ArrayList<String>()
+        for (m in ref.findAll(xml)) {
+            val full = href[attr(m.groupValues[1], "idref") ?: continue] ?: continue
+            val hit = pages.firstOrNull { it.equals(full, ignoreCase = true) } ?: continue
+            if (hit !in out) out.add(hit)
+        }
+        return out.ifEmpty { null }
+    }
+
+    /** OPF 里的 href 换成 zip 内的路径：先解 URL 转义，再逐段吃掉 `..`。 */
+    private fun resolve(opfPath: String, href: String): String? {
+        val clean = href.substringBefore('#').substringBefore('?')
+        if (clean.isBlank()) return null
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(clean.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(clean)
+        val base = opfPath.substringBeforeLast('/', "")
+        val all = if (decoded.startsWith("/")) decoded.trimStart('/') else "$base/$decoded"
+        val parts = ArrayList<String>()
+        for (seg in all.split('/')) {
+            when (seg) {
+                "", "." -> {}
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+                else -> parts.add(seg)
+            }
+        }
+        return parts.joinToString("/").ifBlank { null }
+    }
+
+    /** nav、toc、cover 这一类：不念。 */
+    private fun sidePage(name: String): Boolean {
+        val base = name.substringAfterLast('/').substringBeforeLast('.').lowercase()
+        return base in SIDE_PAGES || base.startsWith("cover") || base.startsWith("titlepage")
+    }
+
+    /** 标签去掉，注音（ruby）去掉，实体解回来。 */
     private fun stripHtml(html: String): String {
         var s = html
-        s = s.replace(Regex("(?is)<(script|style|head)[^>]*>.*?</\\1>"), "")
-        s = s.replace(Regex("(?i)<br\\s*/?>"), "\n")
-        s = s.replace(Regex("(?i)</(p|div|h[1-6]|li)>"), "\n")
-        s = s.replace(Regex("(?s)<[^>]+>"), "")
-        s = s.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
-            .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+        s = s.replace(Regex("""(?is)<(script|style|head|rt|rp)[^>]*>.*?</\1>"""), "")
+        s = s.replace(Regex("""(?i)<br\s*/?>"""), "\n")
+        s = s.replace(Regex("""(?i)</(p|div|h[1-6]|li|tr|blockquote|section)>"""), "\n")
+        s = s.replace(Regex("""(?s)<[^>]+>"""), "")
+        s = entity(s)
         return s.lines().joinToString("\n") { it.trim() }
     }
+
+    /** 命名实体与数字实体。`&#x4E00;` 这种不解，就会原样留在正文里。 */
+    private fun entity(s: String): String {
+        if (!s.contains('&')) return s
+        var t = s.replace(Regex("""&#[xX]([0-9a-fA-F]{1,6});""")) { m ->
+            val cp = m.groupValues[1].toInt(16)
+            if (cp in 1..0x10FFFF) String(Character.toChars(cp)) else m.value
+        }
+        t = t.replace(Regex("""&#(\d{1,7});""")) { m ->
+            val cp = m.groupValues[1].toIntOrNull() ?: 0
+            if (cp in 1..0x10FFFF) String(Character.toChars(cp)) else m.value
+        }
+        /* `&amp;` 留在最后：`&amp;lt;` 只该少一层壳。 */
+        for ((k, v) in ENTITIES) t = t.replace(k, v)
+        return t
+    }
+
+    private val ENTITIES = listOf(
+        "&nbsp;" to " ", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&apos;" to "'",
+        "&mdash;" to "—", "&ndash;" to "–", "&hellip;" to "…", "&middot;" to "·",
+        "&ldquo;" to "“", "&rdquo;" to "”", "&lsquo;" to "‘", "&rsquo;" to "’",
+        "&times;" to "×", "&divide;" to "÷", "&deg;" to "°", "&copy;" to "©",
+        "&laquo;" to "«", "&raquo;" to "»", "&amp;" to "&",
+    )
 
     /** 统一换行、去零宽字符、压缩空行。EPUB 那条路用，文件那条在 [Codec.rewrite] 里做。 */
     fun normalize(s: String): String = s

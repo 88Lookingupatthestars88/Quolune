@@ -140,7 +140,8 @@ fun LibraryScreen(
         if (shelfSel.isBlank()) books.sortedByDescending { it.addedAt }
         else books.filter { it.group == shelfSel }.sortedByDescending { it.addedAt }
     }
-    val keep = books.maxByOrNull { it.openedAt }
+    /* 顶上那张卡是听书的那一本：谁最后开过口就是它，没开过口的不上这张卡。 */
+    val keep = books.filter { it.heard }.maxByOrNull { it.heardAt }
 
     val launchImport = { importer.launch(arrayOf("text/plain", "application/epub+zip", "*/*")) }
 
@@ -169,9 +170,9 @@ start = Sz.gutter, end = Sz.gutter, top = 4.dp, bottom = 54.dp
 horizontalArrangement = Arrangement.spacedBy(16.dp),
 verticalArrangement = Arrangement.spacedBy(22.dp),
 ) {
-if (keep != null && keep.openedAt > 0) {
+if (keep != null) {
 item(span = { GridItemSpan(maxLineSpan) }) {
-ContinueBar(keep, { open(keep, false) }, { open(keep, true) })
+ContinueBar(keep) { open(keep, true) }
 }
 }
 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -357,31 +358,29 @@ private fun EmptyShelf(onImport: () -> Unit) {
 // ───────────────────────── 接着听 ─────────────────────────
 
 @Composable
-private fun ContinueBar(b: BookMeta, onOpen: () -> Unit, onPlay: () -> Unit) {
+private fun ContinueBar(b: BookMeta, onPlay: () -> Unit) {
     val s = LocalSkin.current
-    Panel(lift = true, onClick = onOpen) {
+    /* 整张卡都是「接着听」。只想看字，从底下那一格进。 */
+    Panel(lift = true, onClick = onPlay) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Cover(b, Modifier.width(52.dp).height(70.dp), bar = false)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MicroLabel("在读", s.flame)
+                    MicroLabel("在听", s.flame)
                     Spacer(Modifier.width(6.dp))
                     Box(Modifier.width(3.dp).height(3.dp).clip(CircleShape).background(s.inkFaint))
                     Spacer(Modifier.width(6.dp))
-                    MicroLabel(chapterLabel(b))
+                    MicroLabel("第 ${b.hearCh + 1} 章")
                 }
                 Spacer(Modifier.height(6.dp))
                 T(b.title, size = 15, weight = FontWeight.SemiBold, maxLines = 2, family = s.titleFont)
             }
             Spacer(Modifier.width(10.dp))
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(s.flame)
-                    .tap { onPlay() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.PlayArrow, "接着读", tint = s.onFlame, modifier = Modifier.size(22.dp))
-            }
+            Icon(
+                Icons.Default.PlayArrow, "接着听",
+                tint = s.flame, modifier = Modifier.size(26.dp),
+            )
         }
     }
 }
@@ -502,7 +501,7 @@ private fun chapterLabel(b: BookMeta): String {
     return "第 $no 章"
 }
 
-/** 封面。用户换过就用他那张；没换过就现画一块纸。 */
+/** 封面。换过就用那张图，没换过现画一块纸。 */
 @Composable
 private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
     val s = LocalSkin.current
@@ -825,13 +824,20 @@ private fun importBook(app: App, uri: Uri): Pair<Boolean, String?> {
         val ext = name.substringAfterLast('.', "txt").lowercase()
         if (ext !in listOf("txt", "epub")) return false to "只支持 txt / epub，这个文件是 .$ext"
         val id = "b" + System.currentTimeMillis().toString(36)
-        val dst = File(app.shelf.dir(), "$id.$ext")
+        var dst = File(app.shelf.dir(), "$id.$ext")
         app.contentResolver.openInputStream(uri)?.use { input ->
             dst.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
         } ?: return false to "读不到文件"
         if (dst.length() < 64) {
             dst.delete()
             return false to "文件是空的"
+        }
+        /* epub 是 zip，落到 `books/` 之前先展开成 txt。之后所有读点都只认 txt。 */
+        if (ext == "epub") {
+            dst = app.shelf.expand(dst) ?: run {
+                dst.delete()
+                return false to "这个 epub 解不开：要么加了密，要么里头整本都是图"
+            }
         }
         val parsed = Parse.load(dst)
         if (parsed.chars < 100) {
@@ -857,7 +863,7 @@ private fun importBook(app: App, uri: Uri): Pair<Boolean, String?> {
             tuneJson = com.pagefold.reader.field.Tune.snapshot(app.field.now),
         )
         app.shelf.add(meta)
-        // 收进来就派下去数人，不用等用户点。数完是它自己写回这本书的配置。
+        // 导入即派下去数人；数完由它自己写回这本书的配置。
         com.pagefold.reader.book.Counts.ensure(app, meta)
         true to null
     } catch (e: Exception) {

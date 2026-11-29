@@ -49,7 +49,7 @@ data class CastRule(
 * 自动匹配时数出来的一个人。
 *
 * @param lines 这本书里他有多少句台词。用来排序，也用来决定「值不值得单独配一副嗓子」。
-* @param on    用户勾上没有。默认只勾台词多的那几个。
+* @param on    勾上没有。默认只勾台词多的那几个。
 */
 data class CastName(
     val name: String = "",
@@ -70,7 +70,7 @@ data class CastRole(
     val style: String = "",
     /** 别的叫法。认人的时候一起编进正则，配嗓子仍然只认 [name]。 */
     val alt: List<String> = emptyList(),
-    /** 类别名。「秦·谋士」这种 —— 从老的配置里带进来的，只用来标注，不参与认人。 */
+    /** 类别名，只用来标注，不参与认人。 */
     val tag: String = "",
 ) {
     /** 全部叫法，第一个是显示名。空的和重的剔掉。 */
@@ -121,7 +121,7 @@ data class CastBook(
     val extraTitle: List<String> = emptyList(),
     /** 名字 → m/f。代词那一层要用。 */
     val sex: Map<String, String> = emptyMap(),
-    /** 用户点掉的词。题材包里点了不要的，收在这一串里，合成词表时减掉。 */
+    /** 点掉的词。合成词表时减掉。 */
     val off: List<String> = emptyList(),
     /** 单句改派。规则认出来的人被它盖掉，只认这一个位置。 */
     val pins: List<Pin> = emptyList(),

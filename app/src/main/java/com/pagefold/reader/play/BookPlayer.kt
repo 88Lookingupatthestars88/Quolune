@@ -142,7 +142,7 @@ class BookPlayer : Service() {
             seat = null
         }
 
-        /** 整本读完（或用户停）时回调。 */
+        /** 整本读完或停下时回调。 */
         var onChapterEnd: (() -> Unit)? = null
 
         /** 换章时回调，参数是整本书里的章号。 */
@@ -256,9 +256,6 @@ class BookPlayer : Service() {
     @Volatile private var prepEnd = -1
     @Volatile private var bookRate = 100
 
-    /** 手动切句的目标：章节号 + 那一句在本章的字符起点。−1 = 没有待生效的目标。 */
-    @Volatile private var seekCh = -1
-    @Volatile private var seekTo = -1
 
     /**
      * 起播的那一行要从章内第几个字开始念。−1 = 从行首。
@@ -578,7 +575,7 @@ class BookPlayer : Service() {
          * 下拉栏仍是自绘纸卡，因为 customContentView 的优先级高于样式。
          */
         return Notification.Builder(this, CH)
-            .setSmallIcon(R.drawable.ic_stat_reading)
+            .setSmallIcon(R.drawable.ic_stat_blank)
             .setContentTitle(title)
             .setContentText(if (ch.isBlank()) line else "$ch　$line")
             .setCustomContentView(small)
@@ -641,7 +638,7 @@ class BookPlayer : Service() {
         val on = state.value.playing
         val title = feed?.book?.ifBlank { "Quolune" } ?: "Quolune"
         val b = Notification.Builder(this, CH)
-            .setSmallIcon(R.drawable.ic_stat_reading)
+            .setSmallIcon(R.drawable.ic_stat_blank)
             .setContentTitle(title)
             .setContentText(noteText.ifBlank { chapterTitle })
             .setOngoing(true)
@@ -707,7 +704,7 @@ class BookPlayer : Service() {
             else -> 100
         }
         paused = false
-        /* 换了书才重算：同一本里按上一句、跳下一章，不该把用户选的「听几章」冲掉。 */
+        /* 换了书才重算「听几章」；同一本里跳章不动它。 */
         if (stopFor != f.id) {
             stopFor = f.id
             val n = s.stopChapters.coerceIn(0, 999)
@@ -905,16 +902,12 @@ class BookPlayer : Service() {
 
     fun jumpChapter(delta: Int) {
         val f = feed ?: return
-        seekTo = -1
         cutAt = -1
         val target = (curCh + delta).coerceIn(0, (f.count - 1).coerceAtLeast(0))
         play(f, target, 0, settings, voices, cacheOnly)
     }
 
-    /**
-     * 上一句 / 下一句，走句子这一层。连着按时接着上一次的目标往下算。
-     * 暂停着按只挪位置，不出声，按播放时从目标句开口。
-     */
+    /** 上一句 / 下一句。基准是现在这一句；暂停着按只挪位置，不出声。 */
     fun seekLine(delta: Int) {
         val f = feed ?: return
         val speaking = state.value.playing
@@ -923,7 +916,8 @@ class BookPlayer : Service() {
             var lines = withContext(Dispatchers.IO) { f.linesOf(c) }
             if (lines.isEmpty()) return@launch
             var sents = withContext(Dispatchers.Default) { Sentences.of(lines) }
-            val base = if (seekCh == c && seekTo >= 0) seekTo else state.value.srcStart.coerceAtLeast(0)
+            /* 基准是现在这一句。 */
+            val base = state.value.srcStart.coerceAtLeast(0)
             var to = Sentences.at(sents, base) + delta
 
             if (to < 0) {
@@ -943,8 +937,6 @@ class BookPlayer : Service() {
             }
 
             val want = sents[to]
-            seekCh = c
-            seekTo = want.srcStart
 
             if (!speaking) {
                 runCatching { player?.release() }
@@ -1001,6 +993,8 @@ class BookPlayer : Service() {
     private fun finish() {
         markSeat()
         savePosNow()
+        /* 这一场收了，座位一并清掉。 */
+        forgetSeat()
         stopNow()
         runCatching { stopForeground(true) }
         dropFocus()
@@ -1224,7 +1218,7 @@ class BookPlayer : Service() {
         /* 开播一次发满，之后降到一半再补齐：请求成簇发出，不逐块去抢闸门。
          *
          * 按字数算窗口，不按块数：「先备多少字」就是往后攒多少字的音频，
-         * 块大好几十块，块小好几百块，用户看的一直是字数。
+         * 块大好几十块，块小好几百块，界面上看的一直是字数。
          */
         fun fill(live: Settings) {
             var have = 0L
@@ -1384,7 +1378,6 @@ class BookPlayer : Service() {
                         )
                         /* 通知上那行字跟着这一句走。换句才换，不按秒刷。 */
                         if (sent.text != noteText) updateNote(sent.text)
-                        if (seekTo >= 0 && sent.srcStart >= seekTo) seekTo = -1
                     }
                 }
 

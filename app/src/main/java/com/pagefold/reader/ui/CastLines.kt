@@ -456,7 +456,7 @@ internal fun PickWho(
 internal fun LedgerSheet(
     app: App,
     bookId: String,
-    /** 一打开停在哪一章。一般是用户正在读的那一章。 */
+    /** 一打开停在哪一章。默认是正在读的那一章。 */
     startCh: Int = 0,
     chapters: List<Chapter>,
     body: suspend (Int) -> String,
@@ -468,7 +468,7 @@ internal fun LedgerSheet(
     onClose: () -> Unit,
 ) {
     val s = LocalSkin.current
-    /* 从哪一章开始看。用户是从派角页点进来的，那时他正在读某一章 —— 台账一开就停在第 1 章、还得自己翻回去，这不叫「按顺序通看」。 */
+    /* 从哪一章开始看：正在读的那一章，不是第 1 章。 */
     var ch by remember(bookId) { mutableStateOf(startCh.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))) }
     /* 整句留着，不只留人名：同一个人的话连着好几行时，只写名字分不清是哪一句。 */
     var rows by remember(bookId) { mutableStateOf<List<com.pagefold.reader.book.Line>>(emptyList()) }
@@ -643,18 +643,32 @@ private fun profOf(app: App, bookId: String): CastProfile {
     )
 }
 
-/** 把一个人从句库里摘掉，他的话回到「没认出」。只动他那一份，不等全书。 */
+/** 句数照账回填到名单上。界面读的是名单里那一格，账变了不填就等于没变。 */
+internal fun App.syncCounts(bookId: String) {
+    if (bookId.isBlank()) return
+    runCatching {
+        val idx = com.pagefold.reader.book.Lines.index(this, bookId)
+        val bm = shelf.find(bookId) ?: return
+        val cb = RuleCodec.fromJson(bm.castJson.ifBlank { field.now.castJson })
+        val pool = cb.pool.map { it.copy(lines = idx[it.name] ?: 0) }
+        if (pool == cb.pool) return
+        shelf.setCast(bookId, RuleCodec.toJson(cb.copy(pool = pool)))
+    }
+}
+
+/** 把人从账上摘掉，他那几句归「没认出」。 */
 internal fun App.evict(bookId: String, name: String, done: (Int) -> Unit = {}) {
     if (bookId.isBlank() || name.isBlank()) { done(0); return }
     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()).launch {
         val n = withContext(Dispatchers.IO) {
             runCatching { com.pagefold.reader.book.Lines.evict(this@evict, bookId, name) }.getOrDefault(0)
         }
+        withContext(Dispatchers.IO) { syncCounts(bookId) }
         done(n)
     }
 }
 
-/** 给一个人补扫他的句子。用户手写一个名字进来，句数是 0 —— 那不叫「这个人没说过话」，那叫「还没数过」。 */
+/** 补一个人名下的句子。手写进来的名字句数是 0，那是还没数过。 */
 internal fun App.countsRead(bookId: String, name: String, done: (Int) -> Unit) {
     if (bookId.isBlank()) { done(0); return }
     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()).launch {
@@ -690,6 +704,8 @@ internal fun App.countsRead(bookId: String, name: String, done: (Int) -> Unit) {
                 shelf.setCast(bookId, RuleCodec.toJson(
                     old.copy(pool = pool, off = old.off.filter { it != name }),
                 ))
+                /* 别人名下的句数也可能动过（他抢走了张三的句子），整份照账回填。 */
+                syncCounts(bookId)
                 got.size
             }.getOrDefault(0)
         }
