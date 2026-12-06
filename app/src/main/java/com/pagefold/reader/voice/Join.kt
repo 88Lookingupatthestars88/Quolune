@@ -3,7 +3,7 @@ package com.pagefold.reader.voice
 import java.io.File
 
 /**
- * 播放侧拼接。合成仍按块走，放的时候把同嗓子的几块接成一条，
+ * 播放侧拼接。合成仍按块走，放的时候把同音色的几块接成一条，
  * 段与段之间不起 MediaPlayer，也就没有起播那一截空白。
  */
 object Join {
@@ -17,7 +17,7 @@ object Join {
     /**
      * 这两段能不能接在一起。
      *
-     * 只认容器和波形参数，不认嗓子和调门 —— 两个人一来一回正是最该接起来的时候。
+     * 只认容器和波形参数，不认音色和调门 —— 两个人一来一回正是最该接起来的时候。
      */
     fun same(a: Clip, b: Clip): Boolean {
         if (a.ext != b.ext) return false

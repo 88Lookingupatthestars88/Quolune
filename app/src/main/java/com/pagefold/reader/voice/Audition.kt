@@ -52,7 +52,7 @@ object Audition {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            p.setDataSource(path)
+            java.io.FileInputStream(path).use { p.setDataSource(it.fd) }
             p.setOnCompletionListener {
                 main.post { if (mine == gen) playingId = null }
                 runCatching { it.release() }
@@ -75,7 +75,7 @@ object Audition {
             }
             p.start()
             if (speed != 100) {
-                // 有些机型必须在 start 之后再设一次才认。
+                // 有些机型要在 start 之后再设一次才认。
                 runCatching { p.playbackParams = p.playbackParams.setSpeed(speed.coerceIn(50, 300) / 100f) }
             }
             mp = p

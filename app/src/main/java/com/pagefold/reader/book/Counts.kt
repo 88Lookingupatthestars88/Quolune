@@ -1,6 +1,7 @@
 package com.pagefold.reader.book
 
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import com.pagefold.reader.App
 import kotlinx.coroutines.CoroutineScope
@@ -45,12 +46,16 @@ object Counts {
         return true
     }
 
-    private val state = ConcurrentHashMap<String, Int>()
+    /*
+     * 每本书的状态。用快照表：界面重组时读到的和后台刚写下的是同一份。
+     * 普通表读在没有通知的时候会拿到半新半旧的值，「重数」那两个字就会闪。
+     */
+    private val state = mutableStateMapOf<String, Int>()
 
-    /** 自动试过几次。失败一次以后再进书，自动再来一次；两次都不成才等用户点。 */
+    /** 自动试过几次。上限两次，两次都不成才等用户点。 */
     private val tries = ConcurrentHashMap<String, Int>()
     private val pool = Executors.newSingleThreadExecutor { r ->
-        /* 数人的时候要让出 CPU。一千万字的书要跑七八秒，线程按默认优先级抢。 */
+        /* 数人时让出 CPU。 */
         Thread(r, "quolune-count").apply {
             isDaemon = true
             priority = Thread.MIN_PRIORITY
@@ -58,7 +63,7 @@ object Counts {
     }
     private val scope = CoroutineScope(SupervisorJob() + pool.asCoroutineDispatcher())
 
-    /** 每本书一个任务。重数时掐掉旧的，不然它排在单线程队列里，点几下都没动静。 */
+    /** 每本书一个任务。重数时先掐掉旧的。 */
     private val jobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     fun of(id: String): Int = state[id] ?: IDLE
@@ -84,16 +89,8 @@ object Counts {
     fun redo(app: App, meta: BookMeta) {
         /* 掐掉这本书没跑完的那一趟，再开新的。 */
         jobs.remove(meta.id)?.cancel()
-        /* 用户自己点了，就把自动重试的次数归零 —— 他愿意等，再试两次也该给。 */
+        /* 用户自己点了就把自动重试的次数归零，再试两次。 */
         tries[meta.id] = 0
-        /* 用户按的「重数」：清掉删人记录再从正文重数。[ensure] 那次不清。 */
-        val raw = app.shelf.find(meta.id)?.castJson.orEmpty()
-        if (raw.isNotBlank()) {
-            val cb = runCatching { RuleCodec.fromJson(raw) }.getOrNull()
-            if (cb != null && cb.off.isNotEmpty()) {
-                app.shelf.setCast(meta.id, RuleCodec.toJson(cb.copy(off = emptyList())))
-            }
-        }
         start(app, meta)
     }
 
@@ -153,10 +150,14 @@ object Counts {
                                 else old[n.name]?.sample.orEmpty(),
                             )
                         }
-                        /* 旧名单里没数到的人，只有「用户配过嗓子/写进角色表」的才留。 */
+                        /* 旧名单里没数到的人，只有「用户配过音色/写进角色表」的才留。 */
                         val kept = HashSet<String>(cur.roles.size * 4)
-                        /* 组员也算「配过嗓子的人」：并进组里的那些人不在名单上，句数会跟着丢。 */
-                        cur.roles.forEach { r -> kept.add(r.name); r.alt.forEach { kept.add(it) } }
+                        /* 组员也算「配过音色的人」：并进组里的那些人不在名单上时，句数会跟着丢。 */
+                        cur.roles.forEach { r ->
+                            kept.add(r.name)
+                            r.alt.forEach { kept.add(it) }
+                            r.members.forEach { kept.add(it) }
+                        }
                         cur.pool.forEach { p ->
                             if (p.name.isBlank() || p.name !in kept || !seen.add(p.name)) return@forEach
                             marked += p
@@ -209,10 +210,10 @@ object Counts {
             } catch (e: Exception) {
                 end = FAIL
             } catch (t: Throwable) {
-                // 连 OutOfMemoryError 也要落一个状态：不然界面永远停在「正在数」。
+                // 连 OutOfMemoryError 也落一个状态，界面才不会停在「正在数」。
                 end = FAIL
             }
-            /* 失败了把进度留在一半再往回退 —— 直接抹成 0 的话，界面上跟「还没开始数」一模一样，用户只能自己猜到该点重数。 */
+            /* 失败时进度停在一半：抹成 0 就跟「还没开始数」分不开。 */
             if (end == FAIL) {
                 notes[id] = if ((tries[id] ?: 0) < 2) "没过成，正在重试" else "没数成 · 点这里重数 ›"
                 pcts[id] = 1

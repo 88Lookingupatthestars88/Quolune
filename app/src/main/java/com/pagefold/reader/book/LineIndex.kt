@@ -106,7 +106,7 @@ object LineIndex {
 
     private fun cut(body: ByteArray, from: Int): String {
         if (from < 0 || from >= body.size) return ""
-        /* 起点必须落在一个字的开头。UTF-8 里非 ASCII 的第一个字节是 110x/1110/11110，后续字节是 10xx。 */
+        /* 起点落在一个字的开头。UTF-8 里非 ASCII 的首字节是 110x/1110/11110，后续字节是 10xx。 */
         var s = from
         var guard = 0
         while (s < body.size && (body[s].toInt() and 0xC0) == 0x80 && guard++ < 4) s++
@@ -145,5 +145,10 @@ object LineIndex {
     fun drop(ctx: Context, bookId: String, name: String) {
         runCatching { File(File(ctx.filesDir, "lines"), bookId).let { File(it, safe(name) + ".idx").delete() } }
         synchronized(lock) { mem.remove("$bookId/$name") }
+    }
+
+    /** 这本书的索引全作废。账改过之后调它。 */
+    fun forget(bookId: String) {
+        synchronized(lock) { mem.keys.filter { it.startsWith("$bookId/") }.forEach { mem.remove(it) } }
     }
 }

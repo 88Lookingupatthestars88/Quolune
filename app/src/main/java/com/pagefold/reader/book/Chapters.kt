@@ -28,6 +28,23 @@ object Chapters {
         return cut
     }
 
+    /** 上次读过的目录。同一个 id 反复问就复用，不重复读盘。 */
+    private var memId = ""
+    private var mem: List<Chapter>? = null
+
+    /**
+     * 第 [ch] 章在书里叫什么。读落盘的那份目录，没有就退回「第几节」。
+     * 目录里的「序」「楔子」没有章号，按位置算会多出一章，所以要读标题。
+     */
+    fun labelOf(ctx: Context, id: String, ch: Int): String {
+        if (id != memId) {
+            mem = cached(ctx, id)
+            memId = id
+        }
+        val c = mem?.getOrNull(ch) ?: return "第 ${ch + 1} 节"
+        return ChapterNo.label(ChapterNo.parse(c.title), ch, c.title)
+    }
+
     /** 只读落盘的那份目录，不切、不比对指纹。 */
     fun cached(ctx: Context, id: String): List<Chapter>? {
         val f = file(ctx, id)

@@ -1,6 +1,6 @@
 package com.pagefold.reader.book
 
-/** 念之前过一遍水。只做一件事：把不该出声的东西从要送进嗓源的句子里去掉。 */
+/** 念之前过一遍水。只做一件事：把不该出声的东西从要送进声源的句子里去掉。 */
 object Wash {
 
     private val DECOR = charArrayOf(

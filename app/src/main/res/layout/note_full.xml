@@ -114,51 +114,73 @@
             android:layout_weight="1"
             android:background="@drawable/note_rate_off"
             android:gravity="center"
-            android:text="0.75×"
-            android:textSize="11sp" />
+            android:text="0.5×"
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/nf_r2"
             android:layout_width="0dp"
             android:layout_height="28dp"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="3dp"
             android:layout_weight="1"
             android:background="@drawable/note_rate_off"
             android:gravity="center"
-            android:text="1.0×"
-            android:textSize="11sp" />
+            android:text="0.75×"
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/nf_r3"
             android:layout_width="0dp"
             android:layout_height="28dp"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="3dp"
             android:layout_weight="1"
             android:background="@drawable/note_rate_off"
             android:gravity="center"
-            android:text="1.25×"
-            android:textSize="11sp" />
+            android:text="1.0×"
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/nf_r4"
             android:layout_width="0dp"
             android:layout_height="28dp"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="3dp"
             android:layout_weight="1"
             android:background="@drawable/note_rate_off"
             android:gravity="center"
-            android:text="1.5×"
-            android:textSize="11sp" />
+            android:text="1.25×"
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/nf_r5"
             android:layout_width="0dp"
             android:layout_height="28dp"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/note_rate_off"
+            android:gravity="center"
+            android:text="1.5×"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/nf_r6"
+            android:layout_width="0dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="3dp"
             android:layout_weight="1"
             android:background="@drawable/note_rate_off"
             android:gravity="center"
             android:text="2.0×"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/nf_r7"
+            android:layout_width="0dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/note_rate_off"
+            android:gravity="center"
+            android:text="3.0×"
+            android:textSize="10sp" />
     </LinearLayout>
 </LinearLayout>

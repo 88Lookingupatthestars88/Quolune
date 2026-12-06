@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
@@ -106,6 +107,8 @@ import com.pagefold.reader.voice.Why
 import com.pagefold.reader.kit.LocalSkin
 import com.pagefold.reader.kit.Masthead
 import com.pagefold.reader.kit.Ornament
+import com.pagefold.reader.kit.Paper
+import com.pagefold.reader.kit.PickChip
 import com.pagefold.reader.kit.Rule
 import com.pagefold.reader.kit.Ruler
 import com.pagefold.reader.kit.SealMark
@@ -129,6 +132,7 @@ private const val N_TUNE = 0
 private const val N_BG = 2
 private const val N_CAST = 5
 private const val N_VAULT = 3
+private const val N_CACHE = 4
 
 @Composable
 fun SettingsScreen(
@@ -154,6 +158,7 @@ fun SettingsScreen(
             onBack = { node = N_TUNE },
             onChanged = {},
         )
+        N_CACHE -> CacheScreen(app = app, onBack = { node = N_TUNE })
         else -> TuneScreen(
             s = s,
             app = app,
@@ -161,6 +166,7 @@ fun SettingsScreen(
             toBg = { p -> bgPage = p; node = N_BG },
             toVault = { k -> vault = k; node = N_VAULT },
             toCast = { node = N_CAST },
+            toCache = { node = N_CACHE },
         )
     }
 }
@@ -177,6 +183,7 @@ private fun TuneScreen(
     toBg: (String) -> Unit,
     toVault: (StoreKind) -> Unit,
     toCast: () -> Unit,
+    toCache: () -> Unit,
 ) {
     val skin = LocalSkin.current
     val scope = rememberCoroutineScope()
@@ -186,7 +193,6 @@ private fun TuneScreen(
     var pickFor by remember { mutableStateOf<String?>(null) }
     var homeAsk by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
-
     /* 「加一台本机引擎」：点了才去扫，扫回来按引擎分组列成一张纸。 */
     var localAsk by remember { mutableStateOf(false) }
     var localScan by remember { mutableStateOf(false) }
@@ -208,6 +214,8 @@ private fun TuneScreen(
     var coverBytes by remember { mutableLongStateOf(Vault.coverBytes) }
     var coverCount by remember { mutableIntStateOf(Vault.coverCount) }
     var trialCount by remember { mutableIntStateOf(Vault.trialCount) }
+    var chapterBytes by remember { mutableLongStateOf(Vault.chapterBytes) }
+    var chapterCount by remember { mutableIntStateOf(Vault.chapterCount) }
 
     fun relist() {
         val ledger = app.synth.ledger()
@@ -216,6 +224,7 @@ private fun TuneScreen(
         audioBytes = read.sumOf { app.synth.sizeOf(it.key, it.ext) }
         audioCount = read.size
         trialCount = ledger.count { it.trial }
+        /* 封面、书、底子、备章各自回填：四件事一件一件来，整屏只卡一下。 */
         val covers = app.shelf.coverDir(app).listFiles { f -> f.isFile }
         coverBytes = covers?.sumOf { it.length() } ?: 0L
         coverCount = app.shelf.all().count { it.cover.isNotBlank() }
@@ -226,6 +235,8 @@ private fun TuneScreen(
         voiceCount = app.box.custom().size
         val (bb, bn) = Bg.sizeOf(app)
         bgBytes = bb; bgCount = bn
+        val (cc, cb) = com.pagefold.reader.voice.Offline.usage(app)
+        chapterCount = cc; chapterBytes = cb
 
         Vault.audioBytes = audioBytes
         Vault.audioCount = audioCount
@@ -238,6 +249,10 @@ private fun TuneScreen(
         Vault.coverBytes = coverBytes
         Vault.coverCount = coverCount
         Vault.trialCount = trialCount
+        Vault.chapterBytes = chapterBytes
+        Vault.chapterCount = chapterCount
+        Vault.known = true
+        runCatching { Vault.save(app) }
     }
 
     /* 数账。enginesJson 每敲一个字就变一次，直接跟着它跑就是每敲一下全盘扫一遍：账本里的每一段都要 File.length()。 */
@@ -324,7 +339,7 @@ private fun TuneScreen(
                     }
                 }
             }
-            // ── 嗓源 ──
+            // ── 声源 ──
             item { Rule(Modifier.padding(horizontal = Sz.gutter).padding(top = 22.dp)) }
             item { Chapter("声源") }
             item {
@@ -365,7 +380,7 @@ private fun TuneScreen(
                         if (local.isNotEmpty()) Hair()
                         AddRow("加一台本机引擎") {
                             localAsk = true
-                            /* 这一趟已经扫过了，直接用那张表：再扫一遍要等几秒，挑的时候也白丢已勾的。 */
+                            /* 这一趟已经扫过了，直接用那张表，不重扫。 */
                             if (localFound.isNotEmpty()) return@AddRow
                             localScan = true
                             scope.launch {
@@ -481,16 +496,16 @@ private fun TuneScreen(
                 Box(Modifier.padding(horizontal = Sz.gutter)) {
                     Quiet {
                         Column(Modifier.padding(vertical = 6.dp)) {
-                            RowLine("让 AI 新造嗓音") {
+                            RowLine("让 AI 新造音色") {
                                 Pill(s.aiDesign) { on ->
                                     if (on && !s.canDesign) {
-                                        msg = "造嗓音要小米那一路开着。先去「声源」里把它拨开"
+                                        msg = "造音色要小米那一路开着。先去「声源」里把它拨开"
                                     } else {
                                         app.field.edit { it.copy(aiDesign = on) }
                                     }
                                 }
                             }
-                            /* 这一行回答「为什么打开了它还是只从现成的里挑」——现造嗓音只有小米能做。 */
+                            /* 这一行回答「为什么打开了它还是只从现成的里挑」——现造音色只有小米能做。 */
                             Text(
                                 "只限 MiMo 引擎。",
                                 fontSize = 11.sp, color = skin.inkFaint,
@@ -566,7 +581,7 @@ private fun TuneScreen(
                                 "照默认这套",
                                 {
                                     app.field.edit { it.copy(fontSize = 19, lineGap = 150, padH = 22, paraGap = 0) }
-                                    msg = "眼下 19 号字，1.5 倍行距，左右留 22。"
+                                    msg = "版式已回默认。"
                                 },
                                 BtnKind.GHOST,
                                 modifier = Modifier.fillMaxWidth()
@@ -588,6 +603,15 @@ private fun TuneScreen(
                             }
                             Hair()
                             Bare("驿马（先备多少）")
+                            Ruler(
+                                "起播先合多少字", s.leadChars.toFloat(), 60f, 400f, 20f,
+                                { app.field.edit { c -> c.copy(leadChars = it.roundToInt()) } },
+                                unit = "字", low = "60", high = "400",
+                                hint = "每章第一块的上限。起播只等这一块合完就出声，后面几块在后台接着合。调小出声更快，后面可能接不上。"
+                            )
+                            RowLine("先念第一行就出声") {
+                                Pill(s.headFirst) { app.field.edit { c -> c.copy(headFirst = it) } }
+                            }
                             Ruler(
                                 "先备多少字", s.prefetchChars.toFloat(), 600f, 12000f, 300f,
                                 { app.field.edit { c -> c.copy(prefetchChars = it.roundToInt()) } },
@@ -632,13 +656,14 @@ private fun TuneScreen(
                                 {
                                     app.field.edit {
                                         it.copy(
-                                            prefetchChars = 3600, reqIntervalMs = 600, concurrency = 2,
+                                            prefetchChars = 3600, leadChars = 160, headFirst = false,
+                                            reqIntervalMs = 600, concurrency = 2,
                                             retry = 3, retryDelayMs = 1200, cacheChapters = 5,
                                             cue = true,
                                         )
                                     }
-                                    msg = "眼下先备 3600 字，两路一起取，中间隔 0.6 秒。"                                },
-                                BtnKind.GHOST,
+                                    msg = "读法已回默认。"
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -649,13 +674,56 @@ private fun TuneScreen(
             // ── 库房 ──
             item { Rule(Modifier.padding(horizontal = Sz.gutter).padding(top = 22.dp)) }
             item { Chapter("库房") }
+            /* 留多久自己一张卡，摆在最上面。点一下当场生效。 */
+            item {
+                Box(Modifier.padding(horizontal = Sz.gutter)) {
+                    Quiet {
+                        Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("合成的段落留多久", fontSize = 14.sp, color = LocalSkin.current.ink)
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    if (s.audioKeep <= 0) "一直留" else "${s.audioKeep} 天",
+                                    fontSize = 12.sp, color = LocalSkin.current.flame,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                KEEPS.forEach { d ->
+                                    PickChip(
+                                        if (d <= 0) "一直留" else "$d 天",
+                                        s.audioKeep == d,
+                                        {
+                                            app.field.edit { it.copy(audioKeep = d) }
+                                            msg = if (d <= 0) "改成一直留" else "改成留 $d 天，下次启动时清一遍"
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text("只清合成的音频，书、句子、派角都不动。", fontSize = 10.sp, color = LocalSkin.current.inkFaint)
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(12.dp)) }
             item {
                 Box(Modifier.padding(horizontal = Sz.gutter)) {
                     Quiet {
                         VaultRow(
-                            "念过的段落",
-                            "$audioCount 段 · ${size(audioBytes)}",
+                            "合成的段落",
+                            if (Vault.known) "$audioCount 段 · ${size(audioBytes)}" else "正在数…",
                             onClick = { toVault(StoreKind.AUDIO) }
+                        )
+                        Hair()
+                        VaultRow(
+                            "备下的章",
+                            "$chapterCount 章 · ${size(chapterBytes)}",
+                            onClick = { toCache() }
                         )
                         Hair()
                         VaultRow(
@@ -665,7 +733,7 @@ private fun TuneScreen(
                         )
                         Hair()
                         VaultRow(
-                            "自配的嗓音",
+                            "自配的音色",
                             "$voiceCount 个 · ${size(voiceBytes)}",
                             onClick = { toVault(StoreKind.VOICE) }
                         )
@@ -712,7 +780,7 @@ private fun TuneScreen(
                 }
             }
 
-            /* 真崩过才有的一节。栈在 files/last-crash.txt，合成线程写的是 last-crash-player.txt。 */
+            /* 真崩过才有的一节。合成线程那份叫 last-crash-player.txt。 */
             if (crashTxt.isNotBlank()) {
                 item { Chapter("上一回崩在这儿") }
                 item {
@@ -782,7 +850,7 @@ Choices("进应用先看哪一页", { homeAsk = false }, listOf(
 }
 
 if (localAsk) {
-    /* 已经在声源里的那几副不再列。 */
+    /* 已经在声源里的那几副不列。 */
     val taken = engines.filter { it.protocol == "system" }
         .mapNotNull { it.voices?.trim()?.ifBlank { null } }.toSet()
     LocalPick(
@@ -860,6 +928,9 @@ trailing = { SealMark("定音", 46.dp) },
 Ornament(Modifier.padding(horizontal = Sz.gutter).padding(top = 2.dp))
 }
 }
+
+/** 合成的段落留几天。0 = 一直留。 */
+internal val KEEPS = listOf(7, 15, 30, 60, 90, 0)
 
 @Composable
 internal fun Chapter(name: String) {
@@ -1009,25 +1080,10 @@ private fun BgSheet(
     onTheme: () -> Unit,
 ) {
     val spec = BgSpec.decode(current)
-    /* 预览格的高度跟着屏幕走。写死 190 的时候，屏幕矮一档（或者系统字体调大）这张纸的固定高度就超过了能用的那截，红按钮被裁在屏幕外。 */
+    /* 预览格的高度跟着屏幕走：定死高度时，屏幕矮一档或系统字体调大，这张纸就超出能用的那截，按钮被裁在屏幕外。 */
     val previewH = (LocalConfiguration.current.screenHeightDp * 0.26f).coerceIn(110f, 190f).dp
-    Overlay(onClose) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${Pages.name(page)}的底子",
-                    fontSize = 16.sp, color = skin.ink,
-                    fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont
-                )
-                Spacer(Modifier.weight(1f))
-                IconBtn(Icons.Default.Close, "收起", onClose, size = 32.dp)
-            }
-            Spacer(Modifier.height(14.dp))
+    Paper(title = "${Pages.name(page)}的底子", onClose = onClose, maxFraction = 0.90f) {
+        Column(Modifier.fillMaxWidth()) {
             Box(
                 Modifier.fillMaxWidth().height(previewH)
                     .clip(RoundedCornerShape(14.dp))
@@ -1177,7 +1233,7 @@ private fun Sample(s: Settings) {
         "他说这话时没抬头，手里的炭笔也没停。",
         "桌上摊着半张舆图，朱线断在雁门关外。",
     )
-    /* 样张里的段间距必须跟正文那套算法一字不差：正文那条空行的高度就是paraGap（sp），0 就贴住。 */
+    /* 样张里的段间距跟正文那套算法一致：空行高度就是 paraGap（sp），0 就贴住。 */
     val gap = s.paraGap.coerceIn(0, 40)
     val gapDp = with(LocalDensity.current) { gap.sp.toDp() }
     Box(
@@ -1197,7 +1253,7 @@ private fun Sample(s: Settings) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// 嗓子
+// 音色
 // ─────────────────────────────────────────────────────────────
 
 /** 一张表底下那一行「再加一条」。 */
@@ -1245,7 +1301,7 @@ private fun VoiceBlock(
     var base by remember(e.id) { mutableStateOf(e.base ?: "") }
     var key by remember(e.id) { mutableStateOf(e.key ?: "") }
     var model by remember(e.id) { mutableStateOf(e.model ?: "") }
-    /* 造嗓音、复刻嗓音各用哪个模型。 */
+    /* 造音色、复刻音色各用哪个模型。 */
     var design by remember(e.id) { mutableStateOf(e.modelDesign ?: "") }
     var clone by remember(e.id) { mutableStateOf(e.modelClone ?: "") }
     var voices by remember(e.id) { mutableStateOf(e.voices ?: "") }
@@ -1430,7 +1486,7 @@ private object ChatMemo {
     private var file: java.io.File? = null
     private var loaded = false
 
-    /** 落一份在 files/chat-models.json —— 跟声源那份 models.json 是同一个路子。不落盘的话，进程一重启就全忘：再进定音又去要一遍，用户看到的就是「每次进来都重新拉」。 */
+    /** 落一份在 files/chat-models.json。不落盘的话进程一重启就忘，再进定音又去要一遍。 */
     fun attach(app: android.content.Context) {
         if (file == null) file = java.io.File(app.filesDir, "chat-models.json")
         if (loaded) return
@@ -1465,7 +1521,7 @@ private object ChatMemo {
     }
 }
 
-/** 接口那一行。比嗓源少两件事：不用选音色，也没有协议 —— 都是 OpenAI 兼容口。 */
+/** 接口那一行。比声源少两件事：不用选音色，也没有协议 —— 都是 OpenAI 兼容口。 */
 @Composable
 private fun ChatBlock(
     e: com.pagefold.reader.voice.ChatCfg,
@@ -1697,7 +1753,7 @@ private fun Chips(
             )
         }
         if (!isOpen && head.size > CAP_CHIPS) {
-            /* 这一格得像个能按的东西：外面一道边、朱色字。不然看着只是一行灰字，没人会去点。 */
+            /* 这一格要像个能按的东西：外面一道边、朱色字。 */
             Text(
                 "展开 ${head.size - CAP_CHIPS} 个",
                 fontSize = 11.sp,
@@ -1732,7 +1788,7 @@ private fun InlineField(
     sanitize: ((String) -> String)? = null,
 ) {
     val s = LocalSkin.current
-    /* 钥匙默认是盖住的。一进这一页就能看见整串 key，等于谁凑过来都能抄走 —— 截屏、录屏、旁边站着人，全露着。 */
+    /* 钥匙默认盖住。 */
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -1866,7 +1922,7 @@ internal fun NavLine(title: String, sub: String, onClick: () -> Unit) {
     }
 }
 
-/** 让 AI 用哪几副嗓子。 */
+/** 让 AI 用哪几副音色。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiVoicePick(s: Settings, app: App, say: (String) -> Unit) {
@@ -1879,10 +1935,10 @@ private fun AiVoicePick(s: Settings, app: App, say: (String) -> Unit) {
 
     Column(Modifier.padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("让 AI 使用的嗓音", fontSize = 15.sp, color = skin.ink, modifier = Modifier.weight(1f))
+            Text("让 AI 使用的音色", fontSize = 15.sp, color = skin.ink, modifier = Modifier.weight(1f))
             Text("${picked.size} / ${all.size}", fontSize = 11.sp, color = skin.inkFaint)
         }
-        /* 这一行回答「我在这儿挑了嗓子，为什么书里还是派给别人」——它管的是整本书的派角。 */
+        /* 这一行回答「我在这儿挑了音色，为什么书里还是派给别人」——它管的是整本书的派角。 */
         Text(
             "整本书「让 AI 排」的时候，只从这几副里派。",
             fontSize = 11.sp, color = skin.inkFaint, lineHeight = 17.sp,
@@ -1977,113 +2033,6 @@ internal fun Pill(on: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
-/** 底部弹层。用真 Dialog：页内 Box 点空白不散焦点，也盖不住底栏。 */
-@Composable
-internal fun Overlay(onClose: () -> Unit, content: @Composable () -> Unit) {
-    val s = LocalSkin.current
-    val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    val shut = {
-        runCatching { focus.clearFocus() }
-        onClose()
-    }
-
-    /* 弹出来要有过程。Dialog 自己不带进场动画：窗口一开，整张纸和那层遮罩就是最终样子同时出现，观感就是「闪一下」。 */
-    val rise = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        rise.animateTo(1f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
-    }
-
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = shut,
-        properties = androidx.compose.ui.window.DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        /* 量一次视图在屏幕上的位置和高度，越界多少挪回多少。
-屏幕高用 maximumWindowMetrics。 */
-        val host = LocalView.current
-        var shiftPx by remember { mutableStateOf(0f) }
-        var screenPx by remember { mutableStateOf(0) }
-        DisposableEffect(host) {
-            val loc = IntArray(2)
-            val update = {
-                val screen = screenHeightPx(host.context)
-                if (screen > 0 && host.height > 0) {
-                    host.getLocationOnScreen(loc)
-                    val down = loc[1] + host.height - screen
-                    val up = -loc[1]
-                    /* 超过三分之一屏的数一定是量错了，宁可不动。 */
-                    val lim = screen / 3
-                    shiftPx = when {
-                        down in 1 until lim -> -down.toFloat()
-                        up in 1 until lim -> up.toFloat()
-                        else -> 0f
-                    }
-                    screenPx = screen
-                }
-            }
-            val vto = host.viewTreeObserver
-            vto.addOnGlobalLayoutListener(update)
-            host.post(update)
-            onDispose { vto.removeOnGlobalLayoutListener(update) }
-        }
-
-        BoxWithConstraints(
-            Modifier.fillMaxSize().graphicsLayer { translationY = shiftPx }
-        ) {
-            val d = LocalDensity.current
-            val statusDp = with(d) { WindowInsets.statusBars.getTop(this).toDp() }
-            val navDp = with(d) { WindowInsets.navigationBars.getBottom(this).toDp() }
-            /* 遮罩让开状态栏。 */
-            val liftedDp = with(d) { if (shiftPx < 0f) (-shiftPx).toDp() else 0.dp }
-            val scrimTop = maxOf(statusDp, liftedDp)
-            /* 键盘只在真立起来的时候让位：真实键盘至少占屏幕三成，报得比这小的都是假数。 */
-            val imePx = WindowInsets.ime.getBottom(d)
-            val imeDp = with(d) {
-                if (imePx > constraints.maxHeight * 3 / 10) imePx.toDp() else 0.dp
-            }
-            /* 纸最多长到屏幕可用高度。窗口比屏幕大时，以屏幕为准。 */
-            val room = if (screenPx > 0) with(d) { screenPx.toDp() } - statusDp - navDp else maxHeight
-            val cap = (minOf(maxHeight - scrimTop, room) - imeDp).coerceAtLeast(120.dp)
-
-            /* 遮罩让开状态栏那一条：时间不跟着变灰。 */
-            Box(
-                Modifier.fillMaxSize().padding(top = scrimTop)
-                    .background(s.scrim.copy(alpha = s.scrim.alpha * rise.value))
-                    .tap { shut() }
-            )
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .graphicsLayer {
-                        /* 只剩进场那一下的上浮。整棵的位置由 shiftPx 管。 */
-                        translationY = (1f - rise.value) * 44.dp.toPx()
-                        alpha = rise.value
-                    }
-                    /* 键盘让在纸外面：纸整张浮在键盘之上，底边仍是圆角。 */
-                    .padding(bottom = imeDp)
-                    .heightIn(max = cap)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(s.surface)
-                    .tap {}
-                    /* 导航条让在纸里面 —— 纸的底色要一直铺到屏幕底。 */
-                    .padding(bottom = if (navDp > 0.dp && navDp < 60.dp) navDp else 0.dp)
-            ) { content() }
-        }
-    }
-}
-
-/** 屏幕真实高度（含状态栏与导航条）。 */
-private fun screenHeightPx(ctx: android.content.Context): Int {
-    val wm = ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as? android.view.WindowManager
-        ?: return 0
-    if (android.os.Build.VERSION.SDK_INT >= 30) {
-        return runCatching { wm.maximumWindowMetrics.bounds.height() }.getOrDefault(0)
-    }
-    val p = android.graphics.Point()
-    @Suppress("DEPRECATION")
-    return runCatching { wm.defaultDisplay.getRealSize(p); p.y }.getOrDefault(0)
-}
 
 /** 卡片里的小节标记。 */
 @Composable
@@ -2102,7 +2051,7 @@ private fun rawOf(param: String): String = param.split('|').getOrElse(1) { param
 /**
  * 「机器上有什么话音」那张纸：按引擎分组，一副话音一行，勾几副加几副。
  *
- * @param taken 已经在声源里的那几副，不再列
+ * @param taken 已经在声源里的那几副，不列
  */
 @Composable
 private fun LocalPick(
@@ -2134,24 +2083,8 @@ private fun LocalPick(
         else -> "先在手机里装一个朗读引擎"
     }
 
-    Overlay(onClose) {
-        Column(
-            Modifier.padding(vertical = 18.dp)
-                .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    title, fontSize = 16.sp, color = s.ink,
-                    fontWeight = FontWeight.SemiBold, fontFamily = s.titleFont
-                )
-                Spacer(Modifier.weight(1f))
-                IconBtn(Icons.Default.Close, "收起", onClose, size = 32.dp)
-            }
-            Spacer(Modifier.height(6.dp))
+    Paper(title = title, onClose = onClose, maxFraction = 0.80f) {
+        Column(Modifier.fillMaxWidth()) {
             if (hint != null) {
                 Text(
                     hint, fontSize = 12.sp, color = s.inkDim, lineHeight = 19.sp,
@@ -2220,31 +2153,22 @@ private fun LocalPick(
     }
 }
 
+/** 一串单选。选完就关，纸自己收。 */
 @Composable
 internal fun Choices(title: String, onClose: () -> Unit, options: List<Pair<String, () -> Unit>>) {
     val s = LocalSkin.current
-    Overlay(onClose) {
-        /* 选项多的时候要能往下滑：限高 + 可滚。 */
-        Column(
-            Modifier.padding(vertical = 18.dp)
-                .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, fontSize = 16.sp, color = s.ink, fontWeight = FontWeight.SemiBold, fontFamily = s.titleFont)
-                Spacer(Modifier.weight(1f))
-                IconBtn(Icons.Default.Close, "收起", onClose, size = 32.dp)
-            }
-            Spacer(Modifier.height(6.dp))
+    Paper(title = title, onClose = onClose, maxFraction = 0.62f) {
+        Column(Modifier.fillMaxWidth()) {
             options.forEach { (label, act) ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 52.dp)
                         .tap { act() }
-                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                        .padding(vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(label, fontSize = 15.sp, color = s.ink)
                 }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
             }
         }
     }

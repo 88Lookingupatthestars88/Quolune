@@ -88,31 +88,6 @@ fun Ground(modifier: Modifier = Modifier, skin: Skin = LocalSkin.current) {
     })
 }
 
-/** 用户自选背景图之上的统一压暗层，保证文字可读。 */
-@Composable
-fun Scrim(modifier: Modifier = Modifier, skin: Skin = LocalSkin.current, strength: Float = 0.55f) {
-    Box(
-        modifier.fillMaxSize().drawWithCache {
-            val b = Brush.verticalGradient(
-                listOf(
-                    skin.ground.copy(alpha = strength),
-                    skin.ground.copy(alpha = (strength - 0.12f).coerceAtLeast(0f)),
-                    skin.ground.copy(alpha = strength)
-                )
-            )
-            onDrawBehind { drawRect(b) }
-        }
-    )
-}
-
-/** 一条 1dp 的渐变分隔线：两端淡出。 */
-fun DrawScope.hairline(y: Float, skin: Skin, alpha: Float = 1f) {
-    val b = Brush.horizontalGradient(
-        listOf(Color.Transparent, skin.hair.copy(alpha = skin.hair.alpha * alpha), Color.Transparent)
-    )
-    drawRect(b, topLeft = Offset(0f, y), size = Size(size.width, 1f))
-}
-
 /** 面板底：按材质分派。玻璃 = 纯色半透明；磨砂 = 实色；HUD = 实色 + 描边；纸 = 实色。 */
 fun DrawScope.panelBase(size: Size, skin: Skin, lift: Boolean = false, radiusPx: Float) {
     val fill = if (lift) skin.panelLift else skin.panel
@@ -169,65 +144,6 @@ fun DrawScope.panelBase(size: Size, skin: Skin, lift: Boolean = false, radiusPx:
     }
 }
 
-/** HUD 主题的切角形状：右上 + 左下各切一刀。 */
-fun DrawScope.cutPanel(size: Size, skin: Skin, fill: Color, cut: Float = 14f) {
-    withTransform({}) {
-        val path = androidx.compose.ui.graphics.Path().apply {
-            moveTo(0f, 0f)
-            lineTo(size.width - cut, 0f)
-            lineTo(size.width, cut)
-            lineTo(size.width, size.height)
-            lineTo(cut, size.height)
-            lineTo(0f, size.height - cut)
-            close()
-        }
-        drawPath(path, fill)
-        drawPath(path, skin.hair, style = Stroke(width = 1f))
-    }
-}
-
-/** 音波条：一组竖条，高度随数值变化。用于音色卡与正在播放的指示。 */
-@Composable
-fun WaveBar(
-    values: List<Float>,
-    color: Color,
-    modifier: Modifier = Modifier,
-    barWidth: Float = 3f,
-    gap: Float = 3f,
-) {
-    Canvas(modifier) {
-        val n = values.size
-        if (n == 0) return@Canvas
-        val totalW = n * barWidth + (n - 1) * gap
-        var x = (size.width - totalW) / 2f
-        val midY = size.height / 2f
-        values.forEach { v ->
-            val hh = (v.coerceIn(0.06f, 1f) * size.height / 2f)
-            drawRoundRect(
-                color,
-                topLeft = Offset(x, midY - hh),
-                size = Size(barWidth, hh * 2),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f)
-            )
-            x += barWidth + gap
-        }
-    }
-}
-
-/** 静态的波峰值数组，按 key 决定形状，避免每帧重算。 */
-fun waveShape(seed: Int, n: Int = 11): List<Float> {
-    val rnd = Random(seed)
-    return List(n) { i ->
-        val center = 1f - kotlin.math.abs(i - (n - 1) / 2f) / ((n - 1) / 2f)
-        (0.18f + center * 0.55f + rnd.nextFloat() * 0.27f).coerceIn(0.12f, 1f)
-    }
-}
-
-/** 记住一个 ImageBitmap 版本的位图，供背景图使用。 */
-@Composable
-fun rememberBitmap(key: Any?, block: () -> Bitmap?): androidx.compose.ui.graphics.ImageBitmap? =
-    remember(key) { block()?.asImageBitmap() }
-
 /** 磁盘上的图片，按路径缓存 + 后台解码。 */
 object Pics {
 
@@ -241,7 +157,7 @@ object Pics {
     /** 内存里现成的那张。主线程可调，不碰磁盘。 */
     fun peek(path: String): Bitmap? = synchronized(cache) { cache[path]?.bmp }
 
-    /** 读盘解码。**只能在 IO 线程调**。 */
+    /** 读盘解码。只能在 IO 线程调。 */
     fun shot(path: String): Bitmap? {
         val f = File(path)
         if (!f.exists() || f.length() <= 0L) return null

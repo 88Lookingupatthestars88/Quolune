@@ -18,6 +18,12 @@ class App : Application() {
         private set
     lateinit var box: VoiceBox
         private set
+    /** 音色页上用户自己分的组。 */
+    lateinit var folds: com.pagefold.reader.voice.Folds
+        private set
+    /** 音色改名表。键是音色 id。 */
+    lateinit var aliases: com.pagefold.reader.voice.Aliases
+        private set
     /** 每副音色自己那份调法。没调过的音色不在这张表里，跟着全局走。 */
     lateinit var vtune: com.pagefold.reader.field.VoiceTune
         private set
@@ -26,7 +32,7 @@ class App : Application() {
     lateinit var synth: Synth
         private set
 
-    /** 应用级的长活。离开页面也要跑完的活挂这儿 —— 一次删一千段念过的，不能用户一退出就停在半路。 */
+    /** 应用级的长活。离开页面也要跑完的活挂这儿。 */
     val work = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
@@ -39,6 +45,9 @@ class App : Application() {
         if (ready) return
         shelf = Shelf(this)
         box = VoiceBox(this)
+        folds = com.pagefold.reader.voice.Folds(this)
+        aliases = com.pagefold.reader.voice.Aliases(this)
+        com.pagefold.reader.voice.Catalog.loadAlias(aliases.all())
         vtune = com.pagefold.reader.field.VoiceTune(this)
         sys = SysVoice(this)
         synth = Synth(this, sys)
@@ -47,11 +56,15 @@ class App : Application() {
         // 签子（谁在说话）的账落盘：大书重进时不用把规则整本再跑一遍。
         com.pagefold.reader.book.Marks.attach(filesDir)
         synth.sync(field.now)
+        /* 念过的段落按设定的天数清。0 = 一直留。 */
+        work.launch { runCatching { synth.sweepKeep(field.now.audioKeep) } }
         // 给「验过的结论」一个落盘的地方，不接就只在内存里记。
         com.pagefold.reader.voice.Speak.attach(this)
         // 本机朗读引擎的话音表：落盘一份，冷启动先把开着的那几台排上。
         com.pagefold.reader.voice.SysCache.attach(this, sys, work)
         com.pagefold.reader.voice.SysCache.warm(field.now.engines)
+        /* 库房那几个数：上次的数先摆上，第一帧别画成空的。一个小文件，读在主线程。 */
+        runCatching { com.pagefold.reader.field.Vault.load(this) }
         /* 旧书补版式快照。挪到后台线程：这一步要读 shelf.json、给每本书拼一份 JSON。 */
         work.launch {
             runCatching {
@@ -80,7 +93,7 @@ class App : Application() {
         field = Field(this)
     }
 
-    /** 崩了别只留个闪退。异常栈写到 filesDir/last-crash.txt。 */
+    /** 异常栈写到 files/last-crash.txt。 */
     private fun installCrashLog() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->

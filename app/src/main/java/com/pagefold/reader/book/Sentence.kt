@@ -9,7 +9,7 @@ data class Sentence(
 
 /**
  * 把 [Line] 再切成句子。只管显示与跳转，不参与认人，也不影响合成块。
- * 不跨行取字；`srcStart` 严格递增，[at] 的二分靠它；不产空句。
+ * 不跨行取字；`srcStart` 递增，[at] 的二分靠它；不产空句。
  */
 object Sentences {
 
@@ -70,7 +70,7 @@ object Sentences {
             out[out.size - 1] = last.copy(srcEnd = to, text = last.text + body)
             return
         }
-        /* 起点必须往前走。前面那一条比它更靠后（重排过、偏移填错），这一条跳过。 */
+        /* 起点往前走。比上一条靠后的跳过。 */
         if (last != null && from < last.srcStart) return
         if (last != null && from == last.srcStart) {
             if (to > last.srcEnd) out[out.size - 1] = last.copy(srcEnd = to, text = last.text + body)

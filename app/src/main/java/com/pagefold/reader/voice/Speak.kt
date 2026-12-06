@@ -99,7 +99,7 @@ object Speak {
         }
     }
 
-    /** 填完就验一次：这个模型名，这家到底念不念得出来。返回一句话 = 为什么不能，字数按卡片那行留的位子来算，不超过十来个字，超出就没人看了。 */
+    /** 填完就验一次：这个模型名，这家念不念得出来。返回一句话 = 为什么不能，不超过十来个字。 */
     suspend fun probe(base: String, key: String, model: String, voice: String): String? {
         val why = withContext(Dispatchers.IO) {
             try {
@@ -164,7 +164,7 @@ object Speak {
     /** 上一次要回来的清单，记在内存里。 */
     private val modelMem = HashMap<String, List<String>>()
 
-    /** 模型清单也落一份在 files/models.json。 */
+    /** 模型清单也落一份在缓存区的 models.json。 */
     @Volatile
     private var modelFile: File? = null
     private var modelDiskLoaded = false
@@ -198,7 +198,7 @@ object Speak {
 
     /* ───────────────── 验过就记住 ───────────────── */
 
-    /** 验过的结论，落一份在 files/probed.json。 */
+    /** 验过的结论，落一份在缓存区的 probed.json。 */
     @Volatile
     private var probeFile: File? = null
 
@@ -231,10 +231,6 @@ object Speak {
     /** 上一次的结论；没验过返回 null（跟「验出来没问题」区分开）。 */
     fun probeRemembered(proto: String, base: String, key: String, model: String): String? =
         probeLoad()[probeSig(proto, base, key, model)]
-
-    fun probeForget(proto: String, base: String, key: String, model: String) {
-        if (probeLoad().remove(probeSig(proto, base, key, model)) != null) probeSave()
-    }
 
     internal fun probeKeep(proto: String, base: String, key: String, model: String, verdict: String) {
         probeMem[probeSig(proto, base, key, model)] = verdict

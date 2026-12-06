@@ -56,7 +56,7 @@ class Ban(
     extraTitle: List<String> = emptyList(),
     /** 点掉的词。 */
     off: List<String> = emptyList(),
-    /** 叫法 → 正名。「小陈」和「邮差小陈」是同一个人，配嗓子只认正名。 */
+    /** 叫法 → 正名。「小陈」和「邮差小陈」是同一个人，配音色只认正名。 */
     val canon: Map<String, String> = emptyMap(),
     /** 自称 → 这个人。「朕」归谁、「妾身」归谁，由数人那一步投票投出来。 */
     val self: Map<String, String> = emptyMap(),
@@ -152,7 +152,7 @@ class Ban(
 object Speaker {
 
     /**
-* 。
+* 判这一处引号归谁。六层都没认出来就是 null。
 *
 * @param before 引号前那一段旁白（原文，不是截断过的）
 * @param after  引号后那一段旁白
@@ -264,10 +264,10 @@ object Look {
     /** 「很太不」这类程度副词后面能挂的字，是形容词或动词，不是人。 */
     private const val DEG = "很太更最真挺"
 
-    /** 名字后面跟这些字，说明它能当主语。这是「它真是个人」的唯一硬证据。 */
+    /** 名字后面跟这些字，它能当主语。 */
     private const val PARTICLE = "在把被将也都就便还又却才已经正的"
 
-    /** 单字动词后面必须紧跟这些，才算动词。 */
+    /** 单字动词后面跟这些才算动词。 */
     private const val AFTER_VERB = "：:，,。！？；、“”「」\n \u3000"
 
     private val STOP: Set<String> by lazy {
@@ -461,7 +461,7 @@ object Look {
         return true
     }
 
-    /** 候选串的计数表。键是字本身：2 字占低 32 位、3 字占低 48 位、4 字占满 64 位，三种长度天然不撞，所以不用建 String，也不用拿哈希去比。 */
+    /** 候选串的计数表。键是字本身：2 字占低 32 位、3 字 48 位、4 字 64 位。 */
     private class Tally(cap: Int) {
         var keys = LongArray(cap)
         var vals = IntArray(cap)
@@ -829,13 +829,6 @@ object Look {
             return true
         }
 
-        fun k3At(q: Int): Long = text[q].code.toLong() shl 32 or
-            (text[q + 1].code.toLong() shl 16) or text[q + 2].code.toLong()
-
-        fun k4At(q: Int): Long = text[q].code.toLong() shl 48 or
-            (text[q + 1].code.toLong() shl 32) or
-            (text[q + 2].code.toLong() shl 16) or text[q + 3].code.toLong()
-
         /* 候选分两遍：第一遍只数字面出现次数，第二遍才对留下来的算细账。 */
         val capA = when {
             n < 200_000 -> 1 shl 17
@@ -1054,7 +1047,7 @@ object Look {
         val firstCh = BooleanArray(0x10000)
         for (w in names) if (w.isNotEmpty()) firstCh[w[0].code] = true
 
-        /* 白名单：这个串在书里有没有以「说话人」的样子出现过 ——「名字 + 状语{0,3} + 说类动词」或者「名字 + ：」。 */
+        /* 这个串有没有以说话人的样子出现过：名字加状语再说类动词，或者名字加冒号。 */
         val known = BooleanArray(names.size)
 
         /* 每人一句他说过的话，四十字以内。 */
@@ -1098,7 +1091,7 @@ object Look {
         val subjN = IntArray(names.size)
         val locN = IntArray(names.size)
         val objN = IntArray(names.size)
-        /* 「名字(+状语) + 说类动词」之后紧跟引号的次数 —— 对白确实挂在这名字名下。 */
+        /* 「名字(+状语) + 说类动词」后面跟引号的次数。 */
         val quoteN = IntArray(names.size)
         val rightN = arrayOfNulls<HashSet<Char>>(names.size)
         val leftN = arrayOfNulls<HashSet<Char>>(names.size)
@@ -1119,7 +1112,7 @@ object Look {
             val prev = if (i > 0) text[i - 1] else '\u3000'
             val atBound = !han(prev) || prev == '的' || prev == '着' || prev == '了'
             val atClause = i == 0 || !han(prev) || prev == '的'
-            /* 段首：往前只允许有空白，再往前必须是换行。 */
+            /* 段首：往前只有空白，再往前是换行。 */
             var atHead = false
             if (prev == '\n' || prev == '\u3000' || prev == ' ' || prev == '\r') {
                 var q = i - 1
@@ -1148,7 +1141,7 @@ object Look {
                 }
                 /* 下面是「当说话人」的判据，只在分句开头算 —— 「知道」里的「道」不算说。 */
                 if (atClause) {
-                    /* 名字后面隔一串动作再接冒号，也算他在说话。剧本、对白密集的书里是主流写法。 */
+                    /* 名字后面隔一串动作再接冒号，也算他在说话。 */
                     var far = e
                     if (!(e < n && (text[e] == '：' || text[e] == ':'))) {
                         var k2 = e
@@ -1164,8 +1157,7 @@ object Look {
                         }
                         if (far == e) far = -1
                     }
-                    /* 名字和冒号之间必须以动作字收尾，否则「扑通跪」这种半截会混进名单。
-首字还得是姓氏、「老小阿」或称谓。 */
+                    /* 名字和冒号之间以动作字收尾。 */
                     /* 头部：首字是姓氏、或「老小阿」这类叫法、或本来就是称谓。 */
                     val cand = names[v]
                     val likely = cand[0] in Words.surname || cand[0] in "老小阿" || isCall(cand)
@@ -1238,7 +1230,7 @@ object Look {
                         if (samp[v].isNullOrEmpty()) sampleAt(p + 1).let { if (it.isNotEmpty()) samp[v] = it }
                     }
                 }
-                /* 名字紧贴右引号、后面还挂着引号：这一段的对白归他。几个长度都成立时取最长的。 */
+                /* 名字紧贴右引号、后面还挂着引号：这一段对白归他。取最长的那个。 */
                 if (!hit) {
                     var best = -1
                     var bestLen = 0
@@ -1499,7 +1491,7 @@ object Look {
             val k = id[w] ?: continue
             out.add(CastName(w, c, sample = samp[k].orEmpty()))
         }
-        /* 男女。旁白点完名字，后面那一句里接着用「她」还是「他」，就是这个人。 */
+        /* 男女。旁白点完名字，后面那一句里用「她」还是「他」。 */
         if (out.isNotEmpty()) {
             val slot = HashMap<String, Int>(out.size * 2)
             out.forEachIndexed { i, c -> slot[c.name] = i }
@@ -1542,7 +1534,7 @@ object Look {
                 if (sex.isNotEmpty()) out[i] = out[i].copy(sex = sex)
             }
         }
-        /* 第一人称。段首一个「我」、这一句又挂着引号 —— 那是叙述者自己在说话，名字表里永远不会有他。 */
+        /* 第一人称。段首一个「我」、这一句又挂着引号：叙述者自己在说话。 */
         run {
             var k = 0
             var i = 0
@@ -1683,9 +1675,9 @@ object Look {
         /* 两字串，首字既不是姓氏、也不是「老小阿」、也不是称谓 —— 那它要拿出更多证据。 */
         val plainShape = w.length == 2 && !sur0 && !nick0 && !call0 && Han.of(w[0]) !in TONE
 
-        /* 露过二十次往上、一次主语都没当过、也没有一句对白挂在名下 —— 不管从哪条路进来的都不留。 */
+        /* 露过二十次往上、没当过主语、也没有对白挂在名下：不留。 */
         if (!shape.small && !shape.script && total >= 20 && subj == 0 && quote == 0) return false
-        /* 自称词后面那一截（「草民地辰子拜见圣上」）也要能对上：后面挂过冒号，或者确实有对白挂在他名下。 */
+        /* 自称词后面那一截也要能对上：后面挂过冒号，或者有对白挂在他名下。 */
         if (tagged > 0 && (quote >= 1 || (shape.script && colon >= 1))) return true
         if (tagged >= 4 && total <= 8) return true
 
@@ -1713,7 +1705,7 @@ object Look {
         val call = call0
 
 
-        /* 出现几十次往上，却几乎不当主语、也没有一次像在说话 ——「别开」后面永远跟着「口」，「杀伐」后面永远跟着「果断」，「修女」后面跟着「袍」「虔诚」。 */
+        /* 出现几十次往上、几乎不当主语、没有对白：后面接的是固定那个字，是词里的一截。 */
         if (!shape.small && total >= 30 && quote < 2 && c + colon < 3 && subj * 8 < total)
             return false
         /* 大半时候后面跟的是「里 / 上 / 中」—— 那是个地方，不是人。 */
@@ -1731,7 +1723,7 @@ object Look {
         /* 当过说话人。长书要两次以上、右邻三种以上 ——「跪倒道」「忐忑道」只记一次、右邻只有「道」和标点，过不了这一关。 */
         /* 四字、没当过主语、末字不是译音字：成语和短语。 */
         if (w.length == 4 && Han.of(w.last()) !in TONE && subj * 3 < total) return false
-        /* 右邻种类少过全书出现次数的一半、几乎不当主语、也没有一句对白挂在名下：后面接的是固定的那一个字，那是词里的一截，不是人。 */
+        /* 右邻种类少过出现次数的一半、几乎不当主语、没有对白：不是人。 */
         if (!shape.small && total >= 3 && right <= 6 && right * 2 < total &&
             quote == 0 && subj * 4 < total
         ) return false
@@ -1769,7 +1761,7 @@ object Look {
         /* 「卖豆腐的老李」「那个来买旧书的男人」：前面挂着一串定语的名字。 */
         if (sur && de >= 3 && right >= 4) return true
         if (call && de >= 3 && right >= 4) return true
-        /* 白描的书里没人带引导语，只剩「当主语」这一条：三次以上，右邻不是死的。 */
+        /* 白描的书里没人带引导语，只剩当主语这一条：三次以上，右邻不是死的。 */
         /* 当主语三次以上，而且当主语占它出现的次数一成以上。 */
         if (!plainShape && subj >= 3 && right >= 4 && subj * 8 >= total) return true
         if (plainShape && subj >= 6 && right >= 5 && quote >= 1) return true
@@ -1839,8 +1831,7 @@ object Look {
                 var st = i
                 var len = 0
                 while (len < 4 && st > 0 && han(text[st - 1])) { st--; len++ }
-                /* 前面还是汉字，说明这四格被上限截断了，截出来的是名字的后半截
-* （「赵六低声道」截成「六低声」）。这种一律不要。 */
+                /* 前面还是汉字，说明这四格被上限截断了，截出来是名字的后半截。 */
                 if (len > 0 && !(st > 0 && han(text[st - 1]))) {
                     val w = dropName(text.substring(st, i), names)
                     if (w.length >= 2 && !names.containsKey(w)) head[w] = (head[w] ?: 0) + 1
@@ -1961,7 +1952,7 @@ object Match {
         val head = "(" + all.sortedByDescending { it.length }
             .joinToString("|") { java.util.regex.Pattern.quote(it) } + ")"
 
-        /* 单字动词后面必须紧跟标点，否则「知道」「味道」全算「名字 + 道」。 */
+        /* 单字动词后面跟标点才算。 */
         val one = "(?:" + Words.verbs1.joinToString("|") + ")(?=[" + STOP + "])"
 
         val tail = body.substring(at.first + at.second.length)

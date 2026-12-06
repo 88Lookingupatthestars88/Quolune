@@ -70,7 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-/** 拿一段话，做一副嗓子。两种来路摆在同一张纸上：当场录，或者挑一个现成的文件。 */
+/** 拿一段话，做一副音色。两种来路摆在同一张纸上：当场录，或者挑一个现成的文件。 */
 @Composable
 internal fun CloneVoice(
     s: Settings,
@@ -219,7 +219,7 @@ internal fun CloneVoice(
             if (able.isEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "现在没有能复刻的嗓源。先去「定音」把 MiMo 打开，再回来。",
+                    "现在没有能复刻的声源。先去「定音」把 MiMo 打开，再回来。",
                     fontSize = 12.sp, color = skin.inkDim, lineHeight = 18.sp
                 )
                 Spacer(Modifier.height(16.dp))
@@ -269,7 +269,7 @@ Spacer(Modifier.height(5.dp))
 SField(name, { name = it.take(12) }, "老周")
 
 Spacer(Modifier.height(11.dp))
-Text("一句话说清这副嗓子", fontSize = 11.sp, color = skin.inkFaint)
+Text("一句话说清这副音色", fontSize = 11.sp, color = skin.inkFaint)
 Spacer(Modifier.height(5.dp))
 SField(note, { note = it.take(40) }, "四十多岁，低，说话慢")
 
@@ -288,7 +288,7 @@ Spacer(Modifier.height(10.dp))
 Text(
 when {
 shape?.localOnly == true ->
-    "只收 mp3 和 wav，10 MB 以内。这副嗓每念一句都要把它整段带上，长篇会慢。"
+    "只收 mp3 和 wav，10 MB 以内。这副音色每念一句都要把它整段带上，长篇会慢。"
 else ->
     "10 秒到 5 分钟，10 MB 以内。做好了七天内得用一次，不然对面会删。"
 },
@@ -328,7 +328,7 @@ hint = it.message ?: "没做成"
 }.onSuccess { made ->
 val v = Voice(
 id = "u_" + System.currentTimeMillis().toString(36),
-name = freeName(app, name),
+name = freeAlias(app, name),
 kind = made.kind,
 engine = engine!!.id,
 param = made.param,
@@ -385,7 +385,7 @@ desc = note.trim(),
 
 }
 
-/** 第一次点「复刻嗓音」时那条告知。同意之前麦克风不打开、文件选择器不弹。 */
+/** 第一次点「复刻音色」时那条告知。同意之前麦克风不打开、文件选择器不弹。 */
 @Composable
 private fun SampleGate(
     reading: Boolean,
@@ -403,7 +403,7 @@ private fun SampleGate(
             decorFitsSystemWindows = false,
         ),
     ) {
-        /* 看说明用同一个窗口换内容，不再叠一层 Dialog —— 叠出来的会闪。 */
+        /* 看说明用同一个窗口换内容。 */
         if (reading) {
             Box(Modifier.fillMaxSize().background(s.ground)) {
                 LegalSheet(Legal.VOICE, onBack = onCancel, onOpen = {})
@@ -420,7 +420,7 @@ private fun SampleGate(
                     .padding(horizontal = 22.dp, vertical = 24.dp)
             ) {
                 Text(
-                    "复刻嗓音",
+                    "复刻音色",
                     modifier = Modifier.fillMaxWidth(),
                     fontSize = 19.sp,
                     color = s.ink,

@@ -4,7 +4,7 @@ import android.content.Context
 import android.util.Base64
 import java.io.File
 
-/** 复刻嗓音用的那段录音。小米的 voiceclone 要的不是文件名，是一整串 data:audio/…;base64,…。 */
+/** 复刻音色用的那段录音。小米的 voiceclone 要的不是文件名，是一整串 data:audio/…;base64,…。 */
 object CloneStore {
 
     /** 一段样本的上限。与选择文件那一关 [ui.CloneVoice] 的 10 MB 一致。 */
@@ -44,7 +44,7 @@ object CloneStore {
         dir(ctx).listFiles()?.sumOf { it.length() } ?: 0L
 }
 
-/** 复刻嗓音只走这三种格式。选择器的 MIME 过滤、上传时的扩展名、存样本的 data URI 共用这一份。 */
+/** 复刻音色只走这三种格式。选择器的 MIME 过滤、上传时的扩展名、存样本的 data URI 共用这一份。 */
 object AudioFormats {
 
     /** 交给系统文件选择器的过滤条件。有的文件管理器给 m4a 报 audio/mp4，两个都列。 */

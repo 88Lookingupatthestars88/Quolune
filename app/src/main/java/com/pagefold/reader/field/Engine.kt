@@ -3,14 +3,14 @@ package com.pagefold.reader.field
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
-/** 嗓子的来路。 */
+/** 音色的来路。 */
 enum class VoiceSource { MIMO, SYSTEM, OPENAI }
 
 /**
-* 一副嗓子。
+* 一副音色。
 *
 * @param proto  走哪套协议。空 = 按 kind 推（见 [protocol]）。
-* @param voices 这副嗓源底下有哪几个嗓音名，逗号分隔。
+* @param voices 这副声源底下有哪几个音色名，逗号分隔。
 */
 data class EngineCfg(
     val id: String,
@@ -20,10 +20,10 @@ data class EngineCfg(
     val key: String = "",
     val model: String = "",
     val on: Boolean = false,
-    /** 这两格必须可以收 null。 */
+    /** 这两格可以收 null。 */
     val proto: String? = null,
     val voices: String? = null,
-    /** 造嗓音用的那两个模型。只有小米这一家需要分开填。 */
+    /** 造音色用的那两个模型。只有小米这一家需要分开填。 */
     val modelDesign: String? = null,
     val modelClone: String? = null,
 ) {
@@ -40,7 +40,7 @@ data class EngineCfg(
             }
         }
 
-    /** 这副嗓源底下的嗓音名。 */
+    /** 这副声源底下的音色名。 */
     fun voiceList(): List<String> =
         (voices ?: "").split(',', '，', '、')
             .map { it.trim() }
@@ -50,11 +50,11 @@ data class EngineCfg(
     /** 模型不能空。空着就用这份配置该有的那一个。 */
     fun modelOr(): String = (model ?: "").trim().ifBlank { Presets.defaultModel(base ?: "", protocol) }
 
-    /** 用一句描述造一副新嗓音时用哪个模型。 */
+    /** 用一句描述造一副新音色时用哪个模型。 */
     fun designOr(): String =
         (modelDesign ?: "").trim().ifBlank { Presets.defaultDesign(base ?: "", protocol) }
 
-    /** 拿一段录音复刻嗓音时用哪个模型。 */
+    /** 拿一段录音复刻音色时用哪个模型。 */
     fun cloneOr(): String =
         (modelClone ?: "").trim().ifBlank { Presets.defaultClone(base ?: "", protocol) }
 
@@ -79,9 +79,9 @@ data class Preset(
     val proto: String,
     val models: List<String>,
     val voices: List<String>,
-    /** 造嗓音的模型。空 = 这家不能造，界面不给这一格。 */
+    /** 造音色的模型。空 = 这家不能造，界面不给这一格。 */
     val design: List<String> = emptyList(),
-    /** 复刻嗓音的模型。空 = 这家不能复刻。 */
+    /** 复刻音色的模型。空 = 这家不能复刻。 */
     val clone: List<String> = emptyList(),
 )
 
@@ -107,7 +107,7 @@ object Presets {
         key = "silicon", name = "硅基流动", base = "https://api.siliconflow.cn", proto = "speech",
         models = listOf("FunAudioLLM/CosyVoice2-0.5B", "IndexTeam/IndexTTS-2", "fnlp/MOSS-TTSD-v0.5"),
         // 上传样本走 /v1/uploads/audio/voice，那个口只认 CosyVoice2。
-        // 念的时候两个模型都能用 —— 所以「克隆用哪个」和「朗读用哪个」不是一回事。
+        // 两个模型都能念。克隆用哪个、朗读用哪个，分开记。
         clone = listOf("FunAudioLLM/CosyVoice2-0.5B"),
         voices = listOf(
             "FunAudioLLM/CosyVoice2-0.5B:alex",
@@ -135,7 +135,7 @@ object Presets {
         ),
     )
 
-    /** MiniMax。中文小说最强的一档，而且情绪是枚举字段（emotion），不是往文本里塞自然语言 —— 不会多念出文章外的东西。 */
+    /** MiniMax。情绪是枚举字段（emotion），不往文本里塞自然语言，不会多念出文章外的东西。 */
     val MINIMAX = Preset(
         key = "minimax", name = "MiniMax", base = "https://api.minimaxi.com", proto = "minimax",
         models = listOf("speech-2.8-hd", "speech-2.8-turbo", "speech-2.6-hd", "speech-02-hd"),
@@ -170,7 +170,7 @@ object Presets {
         voices = listOf("stella", "tide"),
     )
 
-    /** 这几家的音色名直接写在嗓源上，音色页照着列。 */
+    /** 这几家的音色名直接写在声源上，音色页照着列。 */
     val WITH_VOICES = setOf("speech", "volc", "minimax", "bailian", "deepseek")
 
     /** 按地址猜是谁家的，用来给「模型」那一栏列候选。 */
@@ -189,7 +189,7 @@ object Presets {
         }
     }
 
-    /** 这一副嗓源该有的模型清单。认不出地址就看协议。 */
+    /** 这一副声源该有的模型清单。认不出地址就看协议。 */
     fun modelsFor(base: String, proto: String): List<String> {
         byBase(base)?.let { return it.models }
         return when (proto) {
@@ -255,12 +255,12 @@ object Presets {
     }
 }
 
-/** 嗓子仓。跟设置一起走 JSON，加字段不迁移。 */
+/** 音色仓。跟设置一起走 JSON，加字段不迁移。 */
 object Engines {
 
     private val gson = Gson()
 
-    /** 出厂那一排嗓源。全部默认关着，都要自己的钥匙。 */
+    /** 出厂那一排声源。全部默认关着，都要自己的钥匙。 */
     val DEFAULT: List<EngineCfg> = listOf(
         /* MiMo 的音色不写在这格 —— 它要带「怎么说」的说明词，走 Voice.kt 里那张表。 */
         EngineCfg("mimo", "MiMo", VoiceSource.MIMO.name, base = "https://api.xiaomimimo.com", model = "mimo-v2.5-tts", proto = "mimo"),

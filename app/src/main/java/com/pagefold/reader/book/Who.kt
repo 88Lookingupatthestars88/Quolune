@@ -1,6 +1,7 @@
 package com.pagefold.reader.book
 
 import android.content.Context
+import com.google.gson.JsonParser
 import java.io.File
 
 /**
@@ -54,6 +55,53 @@ object Who {
         synchronized(chapMem) { chapMem.remove(bookId) }
         runCatching { file(ctx, bookId).delete() }
         runCatching { File(dir(ctx, bookId), VFILE).delete() }
+    }
+
+    /**
+     * 按人分的句库文件还在、总账没了时，拿那些文件把账拼回来。
+     *
+     * 文件名是名字的 hash，靠 index.json 里那份名单反查。
+     *
+     * @return 拼出来了没有
+     */
+    fun repair(ctx: Context, bookId: String): Boolean {
+        if (has(ctx, bookId)) return true
+        val d = Lines.dir(ctx, bookId)
+        if (!d.exists()) return false
+        val idx = File(d, "index.json")
+        if (!idx.exists()) return false
+        val who = runCatching {
+            JsonParser.parseString(idx.readText()).asJsonObject.entrySet()
+                .map { it.key }.filter { !it.startsWith("_") }
+        }.getOrNull().orEmpty()
+        if (who.isEmpty()) return false
+        val out = ArrayList<Said>(8192)
+        who.forEach { n ->
+            val f = Lines.file(ctx, bookId, n)
+            if (f.exists()) out += readSaid(f, n)
+        }
+        if (out.isEmpty()) return false
+        write(ctx, bookId, out)
+        return true
+    }
+
+    /** 一行是「章\t偏移\t原文」。 [who] 就是这个文件的归主。 */
+    private fun readSaid(f: File, who: String): List<Said> {
+        val out = ArrayList<Said>(64)
+        runCatching {
+            f.bufferedReader().useLines { seq ->
+                for (ln in seq) {
+                    val a = ln.indexOf('\t')
+                    if (a <= 0) continue
+                    val b = ln.indexOf('\t', a + 1)
+                    if (b <= a) continue
+                    val ch = ln.substring(0, a).toIntOrNull() ?: continue
+                    val at = ln.substring(a + 1, b).toIntOrNull() ?: continue
+                    out += Said(ch, at, who, ln.substring(b + 1))
+                }
+            }
+        }
+        return out
     }
 
     /** 全部。盘上没有就空表。 */
@@ -118,10 +166,10 @@ object Who {
      * 按账展开成 [Lines] 读的那些文件：每个人一份 jsonl、index.json、ver。
      * 二进制索引全部作废，读到的时候再建。
      *
-     * @param names 建账时名单上有谁。写进 index.json，老书据此判断要不要重扫
+     * @param names 建账时名单上有谁，写进 index.json。
      */
     fun derive(ctx: Context, bookId: String, list: List<Said>, names: List<String>) {
-        val d = dir(ctx, bookId)
+        val d = Lines.dir(ctx, bookId)
         if (!d.exists()) d.mkdirs()
         runCatching {
             d.listFiles()?.forEach {
@@ -129,6 +177,8 @@ object Who {
                 if (it.name.endsWith(".idx")) it.delete()
             }
         }
+        /* 账换了，按人读的那份内存索引跟着作废。 */
+        LineIndex.forget(bookId)
         /* 按人分组，人内按章、按位置。同一时刻只开一个写句柄。 */
         val sorted = list.sortedWith(compareBy({ it.who }, { it.ch }, { it.at }))
         val cnt = LinkedHashMap<String, Int>(64)

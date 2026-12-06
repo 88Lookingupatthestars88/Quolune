@@ -14,9 +14,9 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 本机朗读引擎的话音表，按包名分开，落一份在 files/system-voices.json。
+ * 本机朗读引擎的话音表，按包名分开，落一份在缓存区的 system-voices.json。
  *
- * 读一台引擎要初始化它、还要试念一句，所以读在后台。读到之前先给空表或上一次的表；
+  * 读一台引擎要初始化它、试念一句，所以读在后台。读到之前先给空表或上一次的表。
  * 读完 [rev] 加一，界面拿它当 remember 的键重画。
  */
 object SysCache {
@@ -89,15 +89,6 @@ object SysCache {
 
     /** 已经读过这一台了（读到空表也算）。 */
     fun known(pkg: String): Boolean = mem.containsKey(pkg.trim())
-
-    /** 让它重读一遍。装了新语音包之后用。 */
-    fun reread(pkg: String) {
-        val p = pkg.trim()
-        if (p.isEmpty()) return
-        mem.remove(p)
-        busy.remove(p)
-        ask(p)
-    }
 
     /** 这一台从声源里拿掉了，它的话音也不必留着。 */
     fun forget(pkg: String) {

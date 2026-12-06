@@ -9,8 +9,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +35,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -47,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,10 +70,12 @@ import com.pagefold.reader.book.CastName
 import com.pagefold.reader.book.CastRole
 import com.pagefold.reader.book.CastRule
 import com.pagefold.reader.book.Counts
+import com.pagefold.reader.book.GROUP_DEFAULT
 import com.pagefold.reader.book.Look
 import com.pagefold.reader.book.Match
 import com.pagefold.reader.book.RuleCodec
 import com.pagefold.reader.book.Words
+import com.pagefold.reader.book.freeLabel
 import androidx.compose.ui.platform.LocalContext
 import com.pagefold.reader.kit.Btn
 import com.pagefold.reader.kit.BtnKind
@@ -81,6 +88,7 @@ import com.pagefold.reader.kit.tap
 import com.pagefold.reader.field.VoiceSource
 import com.pagefold.reader.voice.AiJob
 import com.pagefold.reader.voice.Assign
+import com.pagefold.reader.voice.AutoCast
 import com.pagefold.reader.voice.Catalog
 import com.pagefold.reader.voice.Chat
 import com.pagefold.reader.voice.Chats
@@ -109,12 +117,14 @@ fun CastScreen(
         Catalog.groups(app.field.now.engines, app.box.custom())
     }
 
-    var cast by remember(book?.id) { mutableStateOf(loadCast(app, book)) }
+    var cast by remember(book?.id, AiJob.castDirty) { mutableStateOf(loadCast(app, book)) }
+    /** 现在真能用的音色。旁白、对白那两行照它写。 */
+    val pool = remember(groups) { groups.flatMap { it.second } }
     var msg by remember { mutableStateOf<String?>(null) }
 
     /** 0 旁白、1 对白。null = 那张纸没开。 */
     var personEdit by remember { mutableStateOf<Int?>(null) }
-    /** 正在看谁的话。单人的纸是「他的话 + 嗓子」，组的纸是「嗓子 + 成员」。 */
+    /** 正在看谁的话。单人的纸是「他的话 + 音色」，组的纸是「音色 + 成员」。 */
     var voiceEdit by remember { mutableStateOf<String?>(null) }
     /** 台账（这本书里谁在说话）开没开。 */
     var ledger by remember { mutableStateOf(false) }
@@ -128,10 +138,17 @@ fun CastScreen(
     var groupName by remember { mutableStateOf("") }
     /** 题材词表那张纸。 */
     var wordsOpen by remember { mutableStateOf(false) }
+
+    /** 这本书剔掉的词那张纸。 */
+    var offOpen by remember { mutableStateOf(false) }
     /** 完整名单那张纸。 */
     var allOpen by remember { mutableStateOf(false) }
-    /** 嗓子那张纸是从名单点进来的。关掉它要还回名单，不是退回派角。 */
+    /** 名单那张纸滚到哪儿了。点进一个人再退出来，位置不变。 */
+    val allList = rememberLazyListState()
+    /** 音色那张纸是从名单点进来的。关掉它要还回名单，不是退回派角。 */
     var fromAll by remember { mutableStateOf(false) }
+    /** 组里点开的那个人。他这张纸叠在组那张上面。 */
+    var memberView by remember { mutableStateOf<String?>(null) }
     /** 「没认出是谁说的」那张纸开着没有。 */
     var unsureOpen by remember { mutableStateOf(false) }
     /** 名单里的搜索。 */
@@ -143,7 +160,7 @@ fun CastScreen(
     var hand by remember { mutableStateOf("") }
     /** 准备写出去的那一坨。 */
     var outBody by remember { mutableStateOf("") }
-    /** 这份表动过没有。退出时用它决定要不要让外层重读。 */
+    /** 这份表动过没有。退出时外层按它决定要不要重读。 */
     var dirty by remember { mutableStateOf(false) }
 
     /* AI 那一趟的状态不在这一页里，在 [AiJob]。 */
@@ -167,12 +184,39 @@ fun CastScreen(
 
     fun say(t: String) { msg = t }
 
-    /** 关掉嗓子那张纸。从完整名单点进来的，关掉之后还回名单 —— 在那儿就是挨个往下调，每调一个人都退回派角、再重新点「全看」进来找位置。 */
+    /** 关掉音色那张纸。从完整名单点进来的，关掉之后还回名单 —— 在那儿就是挨个往下调，每调一个人都退回派角、再重新点「全看」进来找位置。 */
     fun closeVoice() {
+        memberView = null
         voiceEdit = null
         if (fromAll) {
             fromAll = false
             allOpen = true
+        }
+    }
+
+    /**
+     * 删掉一个人：角色表、名单、指着他的句子都摘掉，名字进 [CastBook.off]，句子归「没认出」。
+     *
+     * @param quiet 一趟删一串时只在最后报一次数
+     */
+    fun dropFromPool(who: String, quiet: Boolean = false) {
+        val keep = cast.roles.filter { it.name != who }
+        val pool = cast.pool.filter { it.name != who }
+            .map { it.copy(alt = it.alt.filter { a -> a != who }) }
+        val pins = cast.pins.filter { it.who != who }
+        val off = (cast.off + who).distinct()
+        save(cast.copy(roles = keep, pool = pool, pins = pins, off = off), if (quiet) null else "删掉了「$who」")
+        val bid = book?.id.orEmpty()
+        if (bid.isBlank()) return
+        app.evict(bid, who) { n ->
+            if (quiet) return@evict
+            msg = when {
+                n > 0 -> "「$who」的 $n 句回到了没认出"
+                n == 0 -> "「$who」名下没有句子，没认出没变"
+                else -> "这本书的账不在，他的句子没动"
+            }
+            dirty = true
+            onChanged()
         }
     }
 
@@ -189,19 +233,24 @@ fun CastScreen(
     LaunchedEffect(book?.id) {
         if (book != null) Counts.ensure(app, book)
     }
-    val ver = Counts.version.intValue
-    LaunchedEffect(ver, book?.id) {
+    /*
+     * 数人那条线只在「数完了」这一下重读名单。
+     * 挂在快照流上，不订阅组合 —— 订阅的话每章进度一变，整页连同几百行名单都要重画。
+     */
+    LaunchedEffect(book?.id) {
         val b = book ?: return@LaunchedEffect
-        val now = Counts.of(b.id)
-        if (now == Counts.DONE && seen != Counts.DONE) {
-            cast = loadCast(app, app.shelf.find(b.id) ?: b)
-            /* 名单整份换过了，手上翻开的旧名单/旧组都不是这一份，收掉。 */
-            fromAll = false
-            voiceEdit = null
-            // 外层那本快照也过时了，让它重读一遍，念出来的才是新名单。
-            onChanged()
+        snapshotFlow { Counts.version.intValue }.collect {
+            val now = Counts.of(b.id)
+            if (now == Counts.DONE && seen != Counts.DONE) {
+                cast = loadCast(app, app.shelf.find(b.id) ?: b)
+                /* 名单整份换过了，手上翻开的旧名单/旧组都不是这一份，收掉。 */
+                fromAll = false
+                voiceEdit = null
+                // 外层那本快照也过时了，让它重读一遍，念出来的才是新名单。
+                onChanged()
+            }
+            seen = now
         }
-        seen = now
     }
 
     /** 用户自己按的那一下。 */
@@ -228,7 +277,7 @@ fun CastScreen(
         }
     }
 
-    /** 读进来一坨。三种都认：这里导出的 .cast（整份 JSON）、一行一组的 （人 人）嗓子、和更早那种「谁｜嗓子｜正则」。 */
+    /** 读进来一坨。三种都认：这里导出的 .cast（整份 JSON）、一行一组的 （人 人）音色、和更早那种「谁｜音色｜正则」。 */
     fun take(raw: String) {
         if (raw.isBlank()) { say("这儿没有东西"); return }
         val head = raw.trimStart()
@@ -245,7 +294,7 @@ fun CastScreen(
             say("里头没读出东西")
             return
         }
-        // 嗓子是本机攒的：表里没写的，留旧的。
+        // 音色是本机攒的：表里没写的，留旧的。
         val mine = cast.roles.filter { it.voice.isNotBlank() }.associate { it.name to it.voice }
         /* 句数按名字从旧名单带过来。一行一组那种文件里没有句数，照它建的名单全是 0。 */
         val known = cast.pool.associate { it.name to it.lines }
@@ -293,7 +342,7 @@ fun CastScreen(
     val shown = all.take(20)
     /* 人数按人头算：组名本身是个角色时，他也是这一组里的人。 */
     val heads = all.sumOf { it.heads }
-    val grpN = all.count { it.alt.isNotEmpty() }
+    val grpN = all.count { it.isGroup }
 
     /* 手机返回键：一层一层退，退到根才离开派角。 */
     BackHandler(enabled = !AiJob.open) {
@@ -302,7 +351,9 @@ fun CastScreen(
             ruleEdit != null -> ruleEdit = null
             allOpen -> allOpen = false
             wordsOpen -> wordsOpen = false
+            offOpen -> offOpen = false
             ledger -> ledger = false
+            memberView != null -> memberView = null
             voiceEdit != null -> closeVoice()
             grouping -> grouping = false
             adding > 0 -> { adding = 0; hand = "" }
@@ -314,7 +365,7 @@ fun CastScreen(
         }
     }
 
-    /* 空嗓子的行实际用对白那副，能不能吃调门看的就是对白那副。 */
+    /* 空音色的行实际用对白那副，能不能吃调门看的就是对白那副。 */
     val dialogCan = groups.flatMap { it.second }.firstOrNull { it.name == cast.dialog }?.let { tasty(it) } ?: false
     fun canStyleOf(name: String): Boolean {
         val v = voiceOf(cast, name).ifBlank { cast.dialog }
@@ -356,8 +407,31 @@ fun CastScreen(
             ) {
                 // ── 一、旁白和对白 ────────────────────────
                 item { Head("旁白和对白") }
-                item { PersonRow("旁白", cast.narrator, { personEdit = 0 }, app.field.now.narratorVoice) }
-                item { PersonRow("对白", cast.dialog, { personEdit = 1 }, app.field.now.defaultVoice) }
+                item {
+                    /* 书上没挑时，写全局那一副真正会用到的。都没有就空着，显示「没挑」。 */
+                    PersonRow(
+                        label = "旁白",
+                        voice = cast.narrator,
+                        onClick = { personEdit = 0 },
+                        fallback = AutoCast.resolve(
+                            pool, app.field.now.engines,
+                            cast.narrator.ifBlank { app.field.now.narratorVoice }, dialog = false,
+                        ),
+                        custom = app.box.custom(),
+                    )
+                }
+                item {
+                    PersonRow(
+                        label = "对白",
+                        voice = cast.dialog,
+                        onClick = { personEdit = 1 },
+                        fallback = AutoCast.resolve(
+                            pool, app.field.now.engines,
+                            cast.dialog.ifBlank { app.field.now.defaultVoice }, dialog = true,
+                        ),
+                        custom = app.box.custom(),
+                    )
+                }
 
                 // ── 二、角色 ──────────────────────────────
                 item {
@@ -369,6 +443,8 @@ fun CastScreen(
                             size = 12, color = s.inkDim,
                             modifier = Modifier.weight(1f), maxLines = 1,
                         )
+                        /* 进度只有这一格跟着走。读一下版本号，别的行不跟着重画。 */
+                        val tick = Counts.version.intValue
                         val tag = when (state) {
                             Counts.WORK -> String.format(
                                 "第 %d%% · ",
@@ -391,12 +467,11 @@ fun CastScreen(
                     Column(Modifier.fillMaxWidth()) {
                         shown.forEach { r ->
                             RoleRow(
-                                name = r.name,
-                                alt = r.alt,
+                                title = r.title,
+                                members = r.members,
                                 lines = r.lines,
-                                voice = r.voice,
+                                voiceShow = com.pagefold.reader.voice.Catalog.shown(r.voice, app.box.custom()),
                                 tag = r.tag,
-                                who = r.who,
                                 onClick = { voiceEdit = r.name },
                             )
                         }
@@ -457,10 +532,10 @@ fun CastScreen(
                             AiJob.fresh -> "看排好的"
                             else -> "让 AI 排"
                         },
-                        { if (AiJob.alive) AiJob.resume() else runAi() },
+                        { if (AiJob.alive || AiJob.fresh) AiJob.resume() else runAi() },
                         BtnKind.GHOST,
                         Modifier.fillMaxWidth(),
-                        enabled = all.isNotEmpty() || AiJob.alive,
+                        enabled = all.isNotEmpty() || AiJob.alive || AiJob.fresh,
                     )
                 }
 
@@ -539,6 +614,31 @@ fun CastScreen(
                     }
                 }
 
+                item { Spacer(Modifier.height(14.dp)); MiniLabel("剔掉的词") }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .tap { offOpen = true }
+                            .padding(vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            T(
+                                if (cast.off.isEmpty()) "还没有剔掉的词" else "剔掉 ${cast.off.size} 个",
+                                size = 12,
+                                color = if (cast.off.isEmpty()) s.inkFaint else s.inkDim,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            T(
+                                "点进去能把词捞回来，句子跟着回到那个人名下",
+                                size = 10, color = s.inkFaint, maxLines = 1,
+                            )
+                        }
+                        Text("看是谁 ›", fontSize = 11.sp, color = s.flame)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
+                }
+
                 item { Spacer(Modifier.height(14.dp)); MiniLabel("自己加") }
                 items(cast.rules.size) { i ->
                     val r = cast.rules[i]
@@ -569,6 +669,24 @@ fun CastScreen(
         // ── 纸 ────────────────────────────────────────────
 
         if (AiJob.open) AiSheet(chapters)
+        if (offOpen) OffSheet(
+            names = cast.off,
+            onBack = { n ->
+                val next = cast.copy(
+                    off = cast.off.filter { it != n },
+                    pool = if (cast.pool.any { it.name == n }) cast.pool
+                    else cast.pool + CastName(n, 0, on = true),
+                )
+                save(next, "捞回了「$n」")
+                val bid = book?.id.orEmpty()
+                if (bid.isNotBlank()) app.revive(bid, n) { got ->
+                    cast = loadCast(app, app.shelf.find(bid))
+                    dirty = true
+                    if (got > 0) onChanged()
+                }
+            },
+            onClose = { offOpen = false },
+        )
 
         personEdit?.let { i ->
             val v = if (i == 0) cast.narrator else cast.dialog
@@ -620,7 +738,7 @@ fun CastScreen(
                         adding = 0
                         /* 手写进来的人，句数是 0 —— 那不叫「他没说过话」，那叫「还没数过」。 */
                         val bid = book?.id.orEmpty()
-                        if (bid.isNotBlank()) app.countsRead(bid, name) { n ->
+                        if (bid.isNotBlank()) app.revive(bid, name) { n ->
                             if (n > 0) {
                                 cast = loadCast(app, app.shelf.find(bid))
                                 dirty = true
@@ -645,6 +763,13 @@ fun CastScreen(
                         save(cast.copy(pool = pool, roles = roles, off = off), "加上了 ${names.size} 个")
                         hand = ""
                         adding = 0
+                        val bid = book?.id.orEmpty()
+                        if (bid.isNotBlank()) app.revive(bid, names) { got ->
+                            if (got > 0) {
+                                cast = loadCast(app, app.shelf.find(bid))
+                                dirty = true
+                            }
+                        }
                     }
                 },
             )
@@ -656,52 +781,56 @@ fun CastScreen(
                 rows = all,
                 sel = sel,
                 groupName = groupName,
-                hint = firstOf(all, sel),
                 onName = { groupName = it },
                 onToggle = { n -> sel = if (n in sel) sel - n else sel + n },
                 onClose = { grouping = false },
                 onOk = {
-                    /* 挑中的要是一个已经并好的组，带过来的是它里面的人，不是组名。组名不是成员，混进新组会让那一组的人失去归属。 */
+                    /* 挑中的要是已经并好的组，带过来的是它里面的人，不是组名。 */
                     val members = all.filter { it.name in sel }
-                        .flatMap { r -> if (r.alt.isEmpty()) listOf(r.name) else r.alt }
+                        .flatMap { r -> if (r.isGroup) r.members else listOf(r.name) }
                         .distinct()
-                    if (members.isEmpty()) {
-                        say("先挑两个人")
-                    } else if (members.size == 1) {
-                        say("一个人成不了组")
-                    } else {
-                        /* 组名照旧取第一个人 —— 用户认的是那个名字。 */
-                        val name = groupName.trim().ifBlank { members.first() }
-                        val first = cast.roles.firstOrNull { it.name in members }
-                        val keep = cast.roles
-                            .filter { it.name !in members && it.name != name }
-                            .map { r -> r.copy(alt = r.alt.filter { it !in members }) }
-                        val group = CastRole(
-                            name = name,
-                            voice = first?.voice.orEmpty(),
-                            style = first?.style.orEmpty(),
-                            // 组名就是 members 里第一个的时候，别把他也写进成员表 —— 会算两遍。
-                            alt = members.filter { it != name },
-                        )
-                        val pool = cast.pool.map { if (it.name in members) it.copy(on = false) else it }
-                        save(cast.copy(roles = keep + group, pool = pool), "并成了「$name」")
-                        groupName = ""
-                        grouping = false
+                    when {
+                        members.isEmpty() -> say("先挑两个人")
+                        members.size == 1 -> say("一个人成不了组")
+                        else -> {
+                            /* 组名只影响显示。同名往后挂个数，别的什么都不动。 */
+                            val used = cast.roles.filter { it.isGroup }.map { it.title() }
+                            val label = freeLabel(groupName.trim().take(12), used)
+                            /* 键另起一个：它要是跟组员撞了，那个人就会被当成组名滤掉。 */
+                            val taken = cast.roles.map { it.name } +
+                                cast.pool.map { it.name } + members
+                            val key = freeLabel(label, taken)
+                            val first = cast.roles.firstOrNull { it.name in members }
+                            val keep = cast.roles
+                                .filter { it.name !in members }
+                                .map { r -> r.copy(members = r.members.filter { it !in members }) }
+                                .filter { !it.isGroup || it.members.size > 1 }
+                            val group = CastRole(
+                                name = key,
+                                voice = first?.voice.orEmpty(),
+                                style = first?.style.orEmpty(),
+                                members = members,
+                                label = label,
+                            )
+                            save(cast.copy(roles = keep + group), "并成了「$label」")
+                            groupName = ""
+                            grouping = false
+                        }
                     }
                 },
             )
         }
 
-        /* 点一行换嗓子；想看他都说了什么，走右边那一格进句库。 */
+        /* 点一行换音色；想看他都说了什么，走右边那一格进句库。 */
         voiceEdit?.let { name ->
             val cur = voiceOf(cast, name)
-            val members = altOf(cast, name).distinct()
-            val isGroup = members.isNotEmpty()
-            if (!isGroup) PersonSheet2(
+            val members = membersOf(cast, name)
+            val title = cast.roles.firstOrNull { it.name == name }?.title().orEmpty().ifBlank { name }
+            if (members.size < 2) PersonSheet2(
                 name = name,
                 voice = cur,
                 style = cast.styleOf(name),
-                members = members,
+                members = emptyList(),
                 groups = groups,
                 canStyle = canStyleOf(name),
                 app = app,
@@ -710,8 +839,13 @@ fun CastScreen(
                 roles = all.map { it.name },
                 chapters = chapters,
                 onJump = onJump,
-                onVoice = { v -> save(cast.copy(roles = cast.roles.map { if (it.name == name) it.copy(voice = v) else it }), null) },
-                onStyle = { st -> save(cast.copy(roles = cast.roles.map { if (it.name == name) it.copy(style = st) else it }), null) },
+                onVoice = { v ->
+                    /* 名单里点进来的那个人，角色表里可能还没有他 —— 那就补一条，别把点的那一下吞掉。 */
+                    save(cast.with(CastRole(name, v, cast.styleOf(name), waysOf(cast, name).drop(1))), null)
+                },
+                onStyle = { st ->
+                    save(cast.with(CastRole(name, voiceOf(cast, name), st, waysOf(cast, name).drop(1))), null)
+                },
                 onPin = { qs, who ->
                     val add = qs.map { q ->
                         com.pagefold.reader.book.Pin(q.ch, q.at, who, q.text)
@@ -722,97 +856,113 @@ fun CastScreen(
                     save(cast.copy(pins = keep + add), "转过去 ${qs.size} 句")
                 },
                 onDelete = {
-                    /* 删掉角色表、名单那一格、指着他的句子，名字进 [CastBook.off]。 */
-                    val keep = cast.roles.filter { it.name != name }
-                    val pool = cast.pool.filter { it.name != name }
-                        .map { it.copy(alt = it.alt.filter { a -> a != name }) }
-                    val pins = cast.pins.filter { it.who != name }
-                    val off = (cast.off + name).distinct()
-                    save(cast.copy(roles = keep, pool = pool, pins = pins, off = off), "删掉了「$name」")
+                    dropFromPool(name)
                     closeVoice()
-                    /* 他那几句并进「没认出」。只动他那一份。 */
-                    val bid = book?.id.orEmpty()
-                    if (bid.isNotBlank()) {
-                        app.evict(bid, name) { n ->
-                            if (n > 0) msg = "「$name」的 $n 句回到了没认出"
-                            dirty = true
-                            onChanged()
-                        }
-                    }
-                },                onClose = { closeVoice() },
+                },
+                onClose = { closeVoice() },
             ) else VoiceSheet(
                 name = name,
+                title = title,
                 voice = cur,
                 style = cast.styleOf(name),
                 members = members,
                 groups = groups,
                 canStyle = canStyleOf(name),
-                /* 改组名。组名只是个标签，改它不该动组里的人 —— 但新名字要是正好撞上组里某个人的名字，那个人就从「成员」变成「标签」。 */
+                /* 改组名。只动显示，人不跟着变，句子也不跟着动。 */
                 onRename = { nn ->
-                    val v = nn.trim().take(12)
-                    if (v.isNotEmpty() && v != name) {
-                        /* 组名只是个标签，改名不该动成员表 —— 人还是那些人。 */
-                        val other = cast.roles.firstOrNull { it.name == v }
-                        val roles = if (other != null) {
-                            cast.roles.filter { it.name != name }.map {
-                                if (it.name == v) it.copy(alt = (it.alt + members).distinct().filter { m -> m != v }) else it
-                            }
-                        } else {
-                            cast.roles.map {
-                                if (it.name == name) it.copy(name = v, alt = members.filter { m -> m != v }) else it
-                            }
-                        }
-                        val pool = cast.pool.map { if (it.name == v) it.copy(on = false) else it }
-                        save(cast.copy(roles = roles, pool = pool), "改成了「$v」")
-                        voiceEdit = v
-                    }
+                    val used = cast.roles.filter { it.isGroup && it.name != name }.map { it.title() }
+                    val v = freeLabel(nn.trim().take(12), used)
+                    val roles = cast.roles.map { if (it.name == name) it.copy(label = v) else it }
+                    save(cast.copy(roles = roles), "改成了「$v」")
                 },
-                pool = all.filter { r -> r.alt.isEmpty() && r.name != name && r.name !in members },
+                pool = all.filter { r -> !r.isGroup && r.name != name && r.name !in members },
                 onAdd = { m ->
-                    val alt = (members + m).distinct()
-                    val roles = cast.roles.map { if (it.name == name) it.copy(alt = alt) else it }
-                    val pool = cast.pool.map { if (it.name == m) it.copy(on = false) else it }
-                    save(cast.copy(roles = roles, pool = pool), "把「$m」并了进来")
+                    val roles = cast.roles.map { if (it.name == name) it.copy(members = (members + m).distinct()) else it }
+                    save(cast.copy(roles = roles), "把「$m」并了进来")
                 },
+                onMember = { m -> memberView = m },
                 onVoice = { v ->
-                    save(cast.with(CastRole(name, v, cast.styleOf(name), members)), null)
+                    save(cast.copy(roles = cast.roles.map {
+                        if (it.name == name) it.copy(voice = v) else it
+                    }), null)
                 },
                 onStyle = { st ->
-                    save(cast.with(CastRole(name, voiceOf(cast, name), st, members)), null)
+                    save(cast.copy(roles = cast.roles.map {
+                        if (it.name == name) it.copy(style = st) else it
+                    }), null)
                 },
                 onRemove = { m ->
-                    /* 从组里拿掉一个人。 */
                     val rest = members.filter { it != m }
-                    val pool = cast.pool.map { if (it.name == m) it.copy(on = true) else it }
-                    val roles = if (rest.isEmpty()) {
-                        /* 组里只剩他一个：组名本身是角色就留他在原位，组名只是标签就撤掉标签。 */
-                        if (isPerson(cast, name)) {
-                            cast.roles.map { if (it.name == name) it.copy(alt = emptyList()) else it }
-                        } else {
-                            cast.roles.filter { it.name != name } + CastRole(m)
-                        }
+                    val roles = if (rest.size > 1) {
+                        cast.roles.map { if (it.name == name) it.copy(members = rest) else it }
                     } else {
-                        cast.roles.map { if (it.name == name) it.copy(alt = rest) else it } + CastRole(m)
+                        /* 只剩一个人就不成组：他单占一行，音色还是这一副。 */
+                        cast.roles.filter { it.name != name } +
+                            CastRole(rest[0], cur, cast.styleOf(name))
                     }
-                    save(cast.copy(roles = roles, pool = pool), "拿出了「$m」")
-                    if (rest.isEmpty()) closeVoice()
+                    save(cast.copy(roles = roles), "拿出了「$m」")
+                    if (rest.size < 2) closeVoice()
                 },
                 onDissolve = {
-                    /* 全散开，一个不留。组名本身是个角色的话，他也要跟着散出来 —— 只散成员的话，组名那个人随着组一起消失，看上去就是「怎么按都散不掉」。 */
-                    val back = (if (isPerson(cast, name) && name !in members) listOf(name) else emptyList()) +
-                        members.distinct()
+                    val back = members.distinct()
                     val keep = cast.roles.filter { it.name != name } + back.map { CastRole(it) }
-                    val pool = cast.pool.map { if (it.name in back) it.copy(on = true) else it }
-                    save(cast.copy(roles = keep, pool = pool), "散开了 ${back.size} 个")
+                    save(cast.copy(roles = keep), "散开了 ${back.size} 个")
                     closeVoice()
                 },
                 onDelete = {
-                    val pool = cast.pool.filter { it.name != name && it.name !in members }
-                    save(cast.copy(roles = cast.roles.filter { it.name != name }, pool = pool), "删掉了")
+                    val roles = cast.roles.filter { it.name != name }
+                    save(cast.copy(roles = roles), "删掉了「$title」")
                     closeVoice()
+                    members.forEach { dropFromPool(it, quiet = true) }
                 },
                 onClose = { closeVoice() },
-                self = members.isNotEmpty() && isPerson(cast, name),
+            )
+        }
+
+        /* 组里点一个人：看的是他自己的句子，不是整组的。 */
+        memberView?.let { m ->
+            val g = all.firstOrNull { m in it.members }
+            PersonSheet2(
+                name = m,
+                voice = g?.voice.orEmpty(),
+                style = "",
+                members = emptyList(),
+                groups = groups,
+                canStyle = false,
+                app = app,
+                bookId = book?.id.orEmpty(),
+                pins = cast.pins,
+                roles = all.map { it.name },
+                chapters = chapters,
+                onJump = onJump,
+                onVoice = {},
+                onStyle = {},
+                onPin = { qs, who ->
+                    val add = qs.map { q -> com.pagefold.reader.book.Pin(q.ch, q.at, who, q.text) }
+                    val keep = cast.pins.filterNot { p -> qs.any { it.ch == p.ch && it.at == p.at } }
+                    save(cast.copy(pins = keep + add), "转过去 ${qs.size} 句")
+                },
+                onDelete = {
+                    /* 移出这一组：他自己出来单占一行。 */
+                    val roles = cast.roles.flatMap { r ->
+                        if (m !in r.members) listOf(r)
+                        else {
+                            val rest = r.members.filter { it != m }
+                            when {
+                                rest.size > 1 -> listOf(r.copy(members = rest))
+                                rest.size == 1 -> listOf(CastRole(rest[0], r.voice, r.style))
+                                else -> emptyList()
+                            }
+                        }
+                    }
+                    save(cast.copy(roles = roles), "把「$m」拿了出来")
+                    memberView = null
+                },
+                onClose = { memberView = null },
+                title = m,
+                deleteText = "移出这一组",
+                confirmTitle = "把「$m」拿出来？",
+                canPick = false,
             )
         }
 
@@ -895,8 +1045,11 @@ fun CastScreen(
                 rows = all,
                 find = find,
                 onFind = { find = it },
-                onClick = { n -> allOpen = false; fromAll = true; voiceEdit = n },
+                /* 先收名单再开纸，两层同时开着会有两个返回键。 */
+                onClick = { n -> fromAll = true; allOpen = false; voiceEdit = n },
                 onClose = { allOpen = false },
+                state = allList,
+                custom = app.box.custom(),
             )
         }
 
@@ -905,8 +1058,8 @@ fun CastScreen(
             val r = if (isNew) null else cast.rules.getOrNull(i)
             RuleSheet(
                 rule = r,
-                ways = { name -> (listOf(name) + altOf(cast, name)).filter { it.isNotBlank() } },
-                // 派给谁：整张表都列，不要求先配过嗓子。数是数出来的人，配嗓子是另一件事。
+                ways = { name -> (listOf(name) + membersOf(cast, name)).filter { it.isNotBlank() } },
+                // 派给谁：整张表都列，不要求先配音色。
                 names = rowsOf(cast).map { it.name },
                 onClose = { ruleEdit = null },
                 onDelete = if (isNew) null else ({
@@ -940,7 +1093,7 @@ fun CastScreen(
         if (panel == "import") {
             Sheet("导入", { panel = "" }) {
                 Text(
-                    "一行一组：括号里写这一组的人，括号后面写这一组用的嗓子。\n" +
+                    "一行一组：括号里写这一组的人，括号后面写这一组用的音色。\n" +
                         "　　旁白 小红\n" +
                         "　　对白 小明\n" +
                         "　　（小刚）小明\n" +
@@ -989,7 +1142,7 @@ fontSize = 10.sp, lineHeight = 17.sp, color = s.inkFaint,
 
 if (panel == "paste") {
 Sheet("粘一段", { panel = "import" }) {
-T("一行一组：（人 人）嗓子。以 # 开头的行不算。", size = 10, color = s.inkFaint)
+T("一行一组：（人 人）音色。以 # 开头的行不算。", size = 10, color = s.inkFaint)
 Spacer(Modifier.height(8.dp))
 Box(
 Modifier.fillMaxWidth().height(240.dp)
@@ -1029,83 +1182,80 @@ Modifier.background(s.ink.copy(alpha = 0.92f), RoundedCornerShape(10.dp))
 
 // ── 取 ─────────────────────────────────────────────
 
-/** 角色列表上的一行。名字可能是专名，也可能是一组的组名（此时 alt 是组里的人）。 */
+/** 角色列表上的一行。组占一行，组里的人不另占。 */
 internal data class CastRow(
+    /** 这一行的键。单人就是人名，组是组的名字。 */
     val name: String,
-    val alt: List<String>,
+    /** 界面上写的名字。 */
+    val title: String,
+    /** 组里的人，含 [name] 本人。空 = 单人。 */
+    val members: List<String> = emptyList(),
     val lines: Int,
     val voice: String,
     /** 类别名（「秦·谋士」这种）。只用来标注。 */
     val tag: String = "",
-    /** 这一行一共几个人。单人就是 1；组是「组员 + 组名（如果组名本身是个角色）」。 */
-    val heads: Int = 1,
-    /** 这一组都是谁，用来摆副标题。单人为空。 */
-    val who: List<String> = emptyList(),
-)
+) {
+    val isGroup: Boolean get() = members.size > 1
 
-/** 列表从哪儿来。不能只看名单（pool）：别处生成的配置只有角色表、没有名单，照名单画的话导进来一个都看不见。 */
+    /** 这一行算几个人。 */
+    val heads: Int get() = if (isGroup) members.size else 1
+}
+
+/** 列表从哪儿来。名单和角色表都要看：别处生成的配置只有角色表。 */
 internal fun rowsOf(cast: CastBook): List<CastRow> {
-    /* 谁是「别人的组员」。只认别的组 —— 组名和组里的一个人同名是常事（一组就是拿第一个人的名字起的），那种情况下组自己不能被藏起来。 */
-    val owned = HashMap<String, String>()
-    cast.roles.forEach { r -> r.alt.forEach { if (it != r.name) owned[it] = r.name } }
-    /* 单句改派也要算进句数。名单里那个数（pool.lines）是「数人」那一遍扫出来的 —— 它数的是引擎在正文里认出他多少次。 */
+    /* 单句改派也要算进句数。名单里那个数（pool.lines）是「数人」那一遍扫出来的。 */
     val pinN = HashMap<String, Int>(16)
     cast.pins.forEach { p -> if (p.who.isNotBlank()) pinN[p.who] = (pinN[p.who] ?: 0) + 1 }
     val lines = cast.pool.associate { it.name to it.lines }
     val total = { n: String -> (lines[n] ?: 0) + (pinN[n] ?: 0) }
-    /* 组名本人算不算一个人，只看名单里有没有这个名字。 */
-    val inPool = HashSet<String>(cast.pool.size * 2)
-    cast.pool.forEach { if (it.lines > 0 || it.on) inPool.add(it.name) }
+
     val out = ArrayList<CastRow>(cast.roles.size + 8)
-    cast.roles.forEach { r ->
-        val by = owned[r.name]
-        if (by != null && by != r.name) return@forEach
-        val sum = (listOf(r.name) + r.alt).sumOf { total(it) }
-        val who = if (r.alt.isEmpty()) emptyList()
-        else (if (r.name in inPool) listOf(r.name) else emptyList()) + r.alt
-        out.add(CastRow(r.name, r.alt, sum, r.voice, r.tag, if (who.isEmpty()) 1 else who.size, who))
+    /* 占过位置的名字：组员、组名、别名都只出现一次。 */
+    val taken = HashSet<String>(cast.roles.size * 4)
+    /* 组排在最前：一组是一群人共用一副音色。 */
+    cast.roles.filter { it.isGroup }.forEach { r ->
+        val who = r.members.distinct()
+        out += CastRow(r.name, r.title(), who, who.sumOf { total(it) }, r.voice, r.tag)
+        taken += who
+        taken += r.name
+    }
+    cast.roles.filter { !it.isGroup }.forEach { r ->
+        if (!taken.add(r.name)) return@forEach
+        out += CastRow(r.name, r.title(), emptyList(), total(r.name), r.voice, r.tag)
+        r.alt.forEach { taken += it }
     }
     cast.pool.forEach { p ->
-        if (!p.on || p.name in owned) return@forEach
-        if (cast.roles.any { it.name == p.name }) return@forEach
-        /* 名单里的一律当单人。alt 只属于角色表 —— 从名单里再抄一份，组散掉之后它还挂在那儿，界面上就永远是个散不开的组。 */
-        out.add(CastRow(p.name, emptyList(), total(p.name), ""))
+        if (!p.on || p.name in taken) return@forEach
+        taken += p.name
+        out += CastRow(p.name, p.name, emptyList(), total(p.name), "")
     }
     /* 只被单句改派提到、名单和角色表里都没有的名字，也要占一行。 */
     pinN.forEach { (n, _) ->
-        if (out.any { it.name == n || n in it.alt }) return@forEach
-        out.add(CastRow(n, emptyList(), total(n), ""))
+        if (n in taken) return@forEach
+        taken += n
+        out += CastRow(n, n, emptyList(), total(n), "")
     }
-    /* 组排在最前：一组是一群人共用一副嗓子。 */
     return out.sortedWith(
-        compareByDescending<CastRow> { it.alt.isNotEmpty() }.thenByDescending { it.lines }
+        compareByDescending<CastRow> { it.isGroup }.thenByDescending { it.lines }
     )
 }
 
-/** 这个名字是不是「一个人」，还是一条组的标签。这条判据决定三件事：人数怎么算、解散时要不要把他散出来、从组里拿出最后一个人时组怎么收场。 */
-internal fun isPerson(cast: CastBook, name: String): Boolean {
-    val p = cast.pool.firstOrNull { it.name == name } ?: return false
-    return p.lines > 0 || p.on
-}
+/** 这个名字是不是一个人（不是组的标签）。 */
+internal fun isPerson(cast: CastBook, name: String): Boolean = cast.isPerson(name)
 
 private fun voiceOf(cast: CastBook, name: String): String =
     cast.roles.firstOrNull { it.name == name }?.voice.orEmpty()
 
-private fun altOf(cast: CastBook, name: String): List<String> =
-    cast.roles.firstOrNull { it.name == name }?.alt.orEmpty()
+/** 这一组里的人。不是组就是空表。 */
+private fun membersOf(cast: CastBook, name: String): List<String> =
+    cast.roles.firstOrNull { it.name == name && it.isGroup }?.members.orEmpty()
 
-/** 把存档里的组理顺：组名被当成组员写进 alt 的，摘出来。 */
-private fun heal(cast: CastBook): CastBook {
-    val hit = cast.roles.any { r -> r.alt.any { it == r.name } }
-    if (!hit) return cast
-    return cast.copy(roles = cast.roles.map { r -> r.copy(alt = r.alt.filter { it != r.name }) })
-}
+/** 这个名字在认人时能对上哪几个叫法：正名 + 别名。 */
+private fun waysOf(cast: CastBook, name: String): List<String> =
+    (listOf(name) + (cast.roles.firstOrNull { it.name == name }?.alt ?: emptyList()))
+        .filter { it.isNotBlank() }.distinct()
 
-/** 不打名字时用哪一个：勾上的第一个人的名字。 */
-private fun firstOf(rows: List<CastRow>, sel: Set<String>): String =
-    rows.firstOrNull { it.name in sel }?.name.orEmpty()
-
-/** 这副嗓子能不能接调门。自建、克隆、系统那几副接不了，接不了就不摆这一块。 */
+/** 这副音色能不能接调门。自建、克隆、系统那几副接不了，接不了就不摆这一块。 */
 private fun tasty(v: Voice): Boolean = v.engine == "mimo" && v.kind == "preset"
 
 /** 「邮差小陈 / 小陈」这种写法拆成几个叫法。 */
@@ -1137,16 +1287,16 @@ internal fun MiniLabel(text: String) {
     Spacer(Modifier.height(7.dp))
 }
 
-/** 一个已勾上的角色：名字、别的叫法、台词数、嗓子。 */
+/** 一个已勾上的角色：名字、句数、音色。组的话多一行组里的人。 */
 @Composable
 private fun RoleRow(
-    name: String,
-    alt: List<String>,
+    title: String,
+    /** 组里的人。单人空表。 */
+    members: List<String>,
     lines: Int,
-    voice: String,
+    /** 这一行显示的音色名。改过名的这里已经是新名。 */
+    voiceShow: String,
     tag: String,
-    /** 这一组都是谁（组名本身是角色时也在里面）。单人为空。 */
-    who: List<String>,
     onClick: () -> Unit,
 ) {
     val s = LocalSkin.current
@@ -1158,7 +1308,7 @@ private fun RoleRow(
     ) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                T(name, size = 14, maxLines = 1)
+                T(title, size = 14, maxLines = 1)
                 if (lines > 0) {
                     Spacer(Modifier.width(7.dp))
                     T("$lines 句", size = 9, color = s.inkFaint)
@@ -1168,16 +1318,12 @@ private fun RoleRow(
                     T(tag, size = 9, color = s.inkFaint.copy(alpha = 0.8f), maxLines = 1)
                 }
             }
-            if (alt.isNotEmpty()) {
+            if (members.size > 1) {
                 Spacer(Modifier.height(2.dp))
-                T(
-                    "这一组 ${(if (who.isEmpty()) alt else who).size} 个人 · " +
-                        (if (who.isEmpty()) alt else who).joinToString("、"),
-                    size = 9, color = s.inkFaint, maxLines = 1,
-                )
+                T("${members.size} 个人，一个音色", size = 9, color = s.inkFaint, maxLines = 1)
             }
         }
-        T(voice.ifBlank { "对白那副" }, size = 11, color = if (voice.isBlank()) s.inkFaint else s.flame)
+        T(voiceShow.ifBlank { "对白那副" }, size = 11, color = if (voiceShow.isBlank()) s.inkFaint else s.flame)
         Spacer(Modifier.width(5.dp))
         T("›", size = 13, color = s.inkFaint)
     }
@@ -1259,12 +1405,20 @@ internal fun Sheet(title: String, onClose: () -> Unit, content: @Composable () -
     Paper(title = title, onClose = onClose, maxFraction = 0.86f) { content() }
 }
 
-/** 旁白 / 对白的一行：名字 + 现在用的嗓子。 */
+/** 旁白 / 对白的一行：名字 + 现在用的音色。 */
 @Composable
-private fun PersonRow(label: String, voice: String, onClick: () -> Unit, fallback: String = "") {
+private fun PersonRow(
+    label: String,
+    voice: String,
+    onClick: () -> Unit,
+    fallback: String = "",
+    /** 用户自己那几副，改名要它才查得到现在显示成什么。 */
+    custom: List<Voice> = emptyList(),
+) {
     val s = LocalSkin.current
     /* 这本书自己没挑时用全局那一副。阅读页那张纸显示的也是全局的，两边得是同一个答案。 */
-    val show = voice.ifBlank { fallback }
+    val raw = voice.ifBlank { fallback }
+    val show = com.pagefold.reader.voice.Catalog.shown(raw, custom).ifBlank { raw }
     Row(
         Modifier.fillMaxWidth()
             .tap { onClick() }
@@ -1342,28 +1496,12 @@ private fun PersonSheet(
     var st by remember { mutableStateOf(style) }
 
     Sheet("改「$what」", onClose) {
-        Lab("嗓音")
+        Lab("音色")
         if (groups.isEmpty()) {
             T("一副都没开。去定音里开一路声源，这里才有得挑。", size = 11, color = s.inkFaint)
             Spacer(Modifier.height(8.dp))
         } else {
-            /* 换行排，不横滚：横滚看不出后面还有几条。 */
-            groups.forEach { (g, list) ->
-                if (list.isEmpty()) return@forEach
-                if (g.isNotBlank() && groups.size > 1 && groups.any { it.second.isNotEmpty() }) {
-                    T(g, size = 10, color = s.inkFaint, modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
-                }
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    list.forEach { vo ->
-                        PickChip(vo.name, v == vo.name, { v = vo.name; onVoice(vo.name) })
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
+            VoicePick(groups, picked = v) { pick -> v = pick.name; onVoice(pick.name) }
         }
 
         if (canStyle) {
@@ -1392,7 +1530,7 @@ private fun PersonSheet(
         Spacer(Modifier.height(4.dp))
         T(
             if (canStyle) "点一下当场生效，纸不用关。"
-            else "这副嗓子接不了调门，换一副带「预设」的才有得调。",
+            else "这副音色接不了调门，换一副带「预设」的才有得调。",
             size = 10, color = s.inkFaint,
         )
     }
@@ -1440,23 +1578,43 @@ private fun AddSheet(
     }
 }
 
-/** 把几个人并成一组。一大群人共用一副嗓子是常见的事。 */
+/** 把几个人并成一组。一群人共用一副音色是常见的事。 */
 @Composable
 private fun GroupSheet(
     rows: List<CastRow>,
     sel: Set<String>,
     groupName: String,
-    hint: String,
     onName: (String) -> Unit,
     onToggle: (String) -> Unit,
     onClose: () -> Unit,
     onOk: () -> Unit,
 ) {
     val s = LocalSkin.current
+    /* 挑中的行里已经有组时，算的是人头，不是行数。 */
+    val heads = rows.filter { it.name in sel }.sumOf { it.heads }
+    /* 最后一个勾中的行。一个都没勾是 -1，操作就摆在列表末尾。 */
+    val lastSel = rows.indexOfLast { it.name in sel }
+
+    /* 组名、人头、并成一组。勾到哪儿就跟着摆到哪儿，不用一路滑到底。 */
+    val ops: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            Lab("组名")
+            Field(groupName, GROUP_DEFAULT, 0) { onName(it.take(12)) }
+            Spacer(Modifier.height(10.dp))
+            T(
+                if (heads == 0) "还没挑人" else "一共 $heads 个人",
+                size = 11,
+                color = if (heads == 0) s.inkFaint else s.flame,
+            )
+            Spacer(Modifier.height(16.dp))
+            Btn("并成一组", onOk, BtnKind.PRIMARY, Modifier.fillMaxWidth(), enabled = heads > 1)
+        }
+    }
+
     Sheet("并成一组", onClose) {
         Lab("挑人")
         Column(Modifier.fillMaxWidth()) {
-            rows.forEach { r ->
+            rows.forEachIndexed { i, r ->
                 val hit = r.name in sel
                 Row(
                     Modifier.fillMaxWidth()
@@ -1474,40 +1632,37 @@ private fun GroupSheet(
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        T(r.name, size = 13, color = if (hit) s.ink else s.inkDim, maxLines = 1)
-                        if (r.alt.isNotEmpty()) {
+                        T(r.title, size = 13, color = if (hit) s.ink else s.inkDim, maxLines = 1)
+                        if (r.isGroup) {
                             T(
-                                "已经是「${r.name}」这一组的人：" + r.alt.joinToString("、"),
+                                "这一组 ${r.heads} 个人：" + r.members.take(4).joinToString("、") +
+                                    if (r.members.size > 4) "…" else "",
                                 size = 9, color = s.inkFaint, maxLines = 1,
                             )
                         }
                     }
                     if (r.lines > 0) T("${r.lines} 句", size = 9, color = s.inkFaint)
                 }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
+                if (i == lastSel) ops()
             }
         }
-
-        Spacer(Modifier.height(12.dp))
-        Lab("这一组叫什么")
-        Field(groupName, hint, 0) { onName(it) }
-        if (hint.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            T("空着就叫「$hint」。", size = 9, color = s.inkFaint)
-        }
-
-        Spacer(Modifier.height(8.dp))
-        T("已挑 ${sel.size} 个", size = 10, color = if (sel.isEmpty()) s.inkFaint else s.flame)
-
-        Spacer(Modifier.height(16.dp))
-        Btn("并成一组", onOk, BtnKind.PRIMARY, Modifier.fillMaxWidth(), enabled = sel.isNotEmpty())
+        if (lastSel < 0) ops()
     }
 }
 
-/** 一个角色的嗓子 / 调门。组的话，下面多一份成员清单。 */
+/**
+ * 一个组：组名、这一组用哪副音色、里头有谁。
+ *
+ * @param name    组在角色表里的键。它不是人名，也不拿来认人
+ * @param title   界面上写的组名
+ * @param onRename 改组名。只动显示，不动人也不动句子
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VoiceSheet(
     name: String,
+    title: String,
     voice: String,
     style: String,
     members: List<String>,
@@ -1516,122 +1671,141 @@ private fun VoiceSheet(
     onRename: (String) -> Unit,
     onVoice: (String) -> Unit,
     onStyle: (String) -> Unit,
+    onAdd: (String) -> Unit,
+    onMember: (String) -> Unit,
     onRemove: (String) -> Unit,
     onDissolve: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
     pool: List<CastRow> = emptyList(),
-    onAdd: (String) -> Unit = {},
-    /** 组名本身也可能是角色。他不在 members 里，但要让人看见他在这一组。 */
-    self: Boolean = false,
 ) {
     val s = LocalSkin.current
     var v by remember(name) { mutableStateOf(voice) }
     var st by remember(name) { mutableStateOf(style) }
-    var nn by remember(name) { mutableStateOf(name) }
+    var nn by remember(name) { mutableStateOf(title) }
+    var sure by remember(name) { mutableStateOf(false) }
+    /* 音色清单点开才摊。进来先看见的是这一组现在用哪一副。 */
+    var open by remember(name) { mutableStateOf(false) }
 
-    Sheet(if (members.isEmpty()) "「$name」" else "「$name」这一组", onClose) {
-        if (members.isNotEmpty()) {
-            Lab("这一组叫什么")
-            Field(nn, name, 0) { nn = it.take(12) }
+    Paper(
+        title = title,
+        sub = "${members.size} 个人，一个音色",
+        onClose = onClose,
+        maxFraction = 0.86f,
+    ) {
+        Lab("组名")
+        Field(nn, GROUP_DEFAULT, 0) { nn = it.take(12) }
+        if (nn.trim().isNotEmpty() && nn.trim() != title) {
             Spacer(Modifier.height(8.dp))
-            if (nn.trim().isNotEmpty() && nn.trim() != name) {
-                Btn("改成「${nn.trim()}」", { onRename(nn) }, BtnKind.GHOST, Modifier.fillMaxWidth())
-                Spacer(Modifier.height(12.dp))
-            }
+            Btn("改成「${nn.trim()}」", { onRename(nn) }, BtnKind.GHOST, Modifier.fillMaxWidth())
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            PickChip("跟对白那一副", v.isBlank(), { v = ""; onVoice("") }, Modifier.padding(end = 6.dp))
+
+        Spacer(Modifier.height(14.dp))
+        Lab("用的音色")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            T(
+                v.ifBlank { "跟对白那一副" },
+                size = 19,
+                color = if (v.isBlank()) s.inkDim else s.flame,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            Btn(
+                if (open) "收起" else "换音色",
+                { open = !open },
+                if (open) BtnKind.GHOST else BtnKind.PRIMARY,
+                Modifier.width(104.dp),
+            )
         }
-        Spacer(Modifier.height(10.dp))
-        if (groups.isEmpty()) {
-            T("一副都没开。去定音里开一路声源，这里才有得挑。", size = 11, color = s.inkFaint)
-        } else {
-            groups.forEach { (g, list) ->
-                T(g, size = 10, color = s.inkFaint)
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    list.forEach { vo ->
-                        PickChip(vo.name, v == vo.name, { v = vo.name; onVoice(vo.name) }, Modifier.padding(end = 6.dp))
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
+        if (open) {
+            Spacer(Modifier.height(10.dp))
+            if (groups.isEmpty()) {
+                T("一副都没开。去定音里开一路声源，这里才有得挑。", size = 11, color = s.inkFaint)
+            } else {
+                PickChip("跟对白那一副", v.isBlank(), { v = ""; onVoice("") })
+                Spacer(Modifier.height(8.dp))
+                VoicePick(groups, picked = v) { pick -> v = pick.name; onVoice(pick.name) }
             }
         }
 
         if (canStyle) {
+            Spacer(Modifier.height(14.dp))
             Lab("调门")
             var write by remember(name) { mutableStateOf(st.isNotBlank() && st !in STYLE_WORDS) }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 STYLE_WORDS.forEach { w ->
-                    PickChip(w, st == w, { st = if (st == w) "" else w; write = false; onStyle(st) }, Modifier.padding(end = 6.dp))
+                    PickChip(w, st == w, { st = if (st == w) "" else w; write = false; onStyle(st) })
                 }
                 PickChip("自己写", write, {
                     write = true
                     if (st in STYLE_WORDS) st = ""
                     onStyle(st)
-                }, Modifier.padding(end = 6.dp))
+                })
             }
             if (write) {
                 Spacer(Modifier.height(8.dp))
                 Field(st, "比如 低沉、急促、带笑", 0) { st = it.take(40); onStyle(st) }
             }
-            Spacer(Modifier.height(12.dp))
         }
 
-        if (members.isNotEmpty()) {
-            Lab("这一组 ${members.size} 个人")
-            Column(Modifier.fillMaxWidth()) {
-                /* 组名本人排在最前，没有 ×。 */
-                if (self) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            T("这一组的人", size = 13, modifier = Modifier.weight(1f))
+            T("${members.size} 个", size = 10, color = s.inkFaint)
+        }
+        Spacer(Modifier.height(4.dp))
+        Column(Modifier.fillMaxWidth()) {
+            members.forEach { m ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .tap { onMember(m) }
+                        .padding(vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    T(m, size = 15, modifier = Modifier.weight(1f), maxLines = 1)
+                    T("看他的句子 ›", size = 10, color = s.inkFaint)
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier.tap { onRemove(m) }.padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        T(name, size = 13, modifier = Modifier.weight(1f), maxLines = 1)
-                        T("组名", size = 9, color = s.inkFaint)
-                    }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
-                }
-                members.forEach { m ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        T(m, size = 13, modifier = Modifier.weight(1f), maxLines = 1)
-                        Box(
-                            Modifier
-                                .tap { onRemove(m) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            T("×", size = 15, color = s.inkFaint)
-                        }
-                    }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
-                }
-            }
-            if (pool.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Lab("再并谁进来")
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    pool.forEach { r ->
-                        PickChip(r.name, false, { onAdd(r.name) }, Modifier.padding(end = 6.dp))
+                        T("×", size = 16, color = s.inkFaint)
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-            }
-            if (members.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Btn("解散这一组", onDissolve, BtnKind.GHOST, Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
             }
         }
-        Btn(
-            if (members.isEmpty()) "删掉「$name」" else "删掉这一组",
-            onDelete,
-            BtnKind.DANGER, Modifier.fillMaxWidth(),
-        )
+
+        if (pool.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            Lab("再并谁进来")
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                pool.forEach { r -> PickChip(r.title, false, { onAdd(r.name) }) }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Btn("解散这个组", onDissolve, BtnKind.GHOST, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        Btn("删掉这一组", { sure = true }, BtnKind.DANGER, Modifier.fillMaxWidth())
     }
+
+    if (sure) ConfirmSheet(
+        title = "删掉「$title」这一组？",
+        body = "这 ${members.size} 个人的句子会回到「没认出」。",
+        ok = "删掉",
+        kind = BtnKind.DANGER,
+        onOk = { sure = false; onDelete() },
+        onClose = { sure = false },
+    )
 }
 
 /** 完整名单。长书数出来一百多人，一次摊在主页上，规则那一块就滑不到了。 */
@@ -1642,25 +1816,34 @@ private fun AllSheet(
     onFind: (String) -> Unit,
     onClick: (String) -> Unit,
     onClose: () -> Unit,
+    /** 滚动位置放在外面：点进一个人再退出来，还停在这一行。 */
+    state: androidx.compose.foundation.lazy.LazyListState,
+    /** 用户自己那几副音色。改名表要它才查得到现在显示成什么。 */
+    custom: List<Voice>,
 ) {
     val s = LocalSkin.current
     val hit = if (find.isBlank()) rows
     else rows.filter { r ->
         val f = find.trim()
-        r.name.contains(f) || r.who.any { it.contains(f) } || r.alt.any { it.contains(f) }
+        r.title.contains(f) || r.members.any { it.contains(f) }
     }
-    Sheet("角色 · ${rows.size}", onClose) {
+    Paper(
+        title = "角色 · ${rows.size}",
+        onClose = onClose,
+        maxFraction = 0.86f,
+        heightFraction = 0.86f,
+        scroll = false,
+    ) {
         Field(find, "找谁", 0) { onFind(it) }
         Spacer(Modifier.height(10.dp))
-        Column(Modifier.fillMaxWidth()) {
-            hit.forEach { r ->
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = state) {
+            items(hit, key = { it.name }) { r ->
                 RoleRow(
-                    name = r.name,
-                    alt = r.alt,
+                    title = r.title,
+                    members = r.members,
                     lines = r.lines,
-                    voice = r.voice,
+                    voiceShow = com.pagefold.reader.voice.Catalog.shown(r.voice, custom),
                     tag = r.tag,
-                    who = r.who,
                     onClick = { onClick(r.name) },
                 )
             }
@@ -1843,15 +2026,75 @@ internal fun Field(value: String, hint: String, height: Int = 0, onChange: (Stri
     }
 }
 
+// ── 挑音色 ────────────────────────────────────────
+
+/**
+ * 换音色的那一块：上面能搜，下面按声源分组。
+ *
+ * @param picked 现在用的那一副。名字或参数对上都算
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VoicePick(
+    groups: List<Pair<String, List<Voice>>>,
+    picked: String,
+    onPick: (Voice) -> Unit,
+) {
+    val s = LocalSkin.current
+    var find by remember { mutableStateOf("") }
+    Field(find, "找音色", 0) { find = it }
+    Spacer(Modifier.height(8.dp))
+    val key = find.trim()
+    val all = groups.flatMap { it.second }
+
+    if (key.isEmpty()) {
+        groups.forEach { (g, list) ->
+            if (list.isEmpty()) return@forEach
+            if (g.isNotBlank()) {
+                T(g, size = 10, color = s.inkFaint, modifier = Modifier.padding(top = 2.dp, bottom = 4.dp))
+            }
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                list.forEach { vo ->
+                    PickChip(vo.name, picked == vo.name || picked == vo.param, { onPick(vo) })
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        return
+    }
+
+    /* 只按名字找。按描述找会把描述里带这个字的整批都端出来。 */
+    val hit = all.filter { it.name.contains(key, true) }
+    if (hit.isEmpty()) {
+        T("没有叫「$key」的", size = 11, color = s.inkFaint)
+        Spacer(Modifier.height(6.dp))
+        return
+    }
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        hit.forEach { vo ->
+            PickChip(vo.name, picked == vo.name || picked == vo.param, { onPick(vo) })
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
 // ── 存取 ──────────────────────────────────────────
 
 private fun loadCast(app: App, book: BookMeta?): CastBook {
     /* 先从书架上取这一份，再退回调用方手里那份。 */
     val fresh = book?.let { app.shelf.find(it.id) }
     val own = fresh?.castJson.orEmpty().ifBlank { book?.castJson.orEmpty() }
-    if (own.isNotBlank()) return heal(RuleCodec.fromJson(own))
+    if (own.isNotBlank()) return RuleCodec.fromJson(own).settle()
     val g = app.field.now.castJson
-    if (g.isNotBlank()) return heal(RuleCodec.fromJson(g))
+    if (g.isNotBlank()) return RuleCodec.fromJson(g).settle()
     return CastBook(narrator = app.field.now.narratorVoice, dialog = app.field.now.defaultVoice)
 }
 
@@ -1878,6 +2121,11 @@ private fun AiSheet(chapters: List<com.pagefold.reader.book.Chapter> = emptyList
     var askAbort by remember { mutableStateOf(false) }
     /** 正在改哪一组现造的音色。 */
     var editVoice by remember { mutableStateOf<String?>(null) }
+    /** 「剔了谁」那张纸开没开。 */
+    var skipOpen by remember { mutableStateOf(false) }
+
+    /** 这本书剔掉的词（`cast.off`）那张纸开没开。 */
+    var offOpen by remember { mutableStateOf(false) }
 
     /* 对话那一屏自己带滚动（LazyColumn 要一个确定高度）。 */
     val tall = step == AiJob.Step.NAMES || step == AiJob.Step.PLAN
@@ -1897,7 +2145,7 @@ private fun AiSheet(chapters: List<com.pagefold.reader.book.Chapter> = emptyList
             AiJob.Step.DETAIL -> StepDetail(s)
             AiJob.Step.NAMES -> if (AiJob.mode == AiJob.Mode.UNSURE) {
                 StepUnsurePick(s, chapters)
-            } else StepNames(s, onAsk = { ask = true }, onPick = { pick = it })
+            } else StepNames(s, onAsk = { ask = true }, onPick = { pick = it }, onSkip = { skipOpen = true })
             AiJob.Step.RUN -> StepTalk(s) { askAbort = true }
             AiJob.Step.PLAN -> if (AiJob.mode == AiJob.Mode.UNSURE) {
                 StepUnsure(
@@ -1906,6 +2154,8 @@ private fun AiSheet(chapters: List<com.pagefold.reader.book.Chapter> = emptyList
                     onApply = { askApply = true },
                     onQuit = { askQuit = true },
                 )
+            } else if (AiJob.mode == AiJob.Mode.DROP) {
+                StepDrop(s, onApply = { askApply = true }, onClose = { AiJob.finishOut() })
             } else StepPlan(
                 s,
                 onApply = { askApply = true },
@@ -1914,16 +2164,25 @@ private fun AiSheet(chapters: List<com.pagefold.reader.book.Chapter> = emptyList
             )
         }
     }
-
     if (ask) AskSheet { ask = false }
+    if (skipOpen) SkipSheet { skipOpen = false }
     pick?.let { who -> PickLineSheet(who) { pick = null } }
 
     /* 两张确认纸。「就用这些」会盖掉这本书现在的角色和音色，退出去则是把这一份整份丢掉 ——两件事都不可撤回，都得先问一句。 */
     if (askApply) {
-        if (AiJob.mode == AiJob.Mode.UNSURE) {
+        if (AiJob.mode == AiJob.Mode.DROP) {
+            ConfirmSheet(
+                title = "就剔这些？",
+                body = "这 ${AiJob.dropNow().size} 个词记进这本书的「不是人名」，认人时跳过它。" +
+                    "他们已经判出来的句子归「没认出」。",
+                ok = "剔掉",
+                onOk = { askApply = false; AiJob.applyDrop() },
+                onClose = { askApply = false },
+            )
+        } else if (AiJob.mode == AiJob.Mode.UNSURE) {
             ConfirmSheet(
                 title = "就这么划？",
-                body = "把这 ${AiJob.says.size} 句记成对应的人说的话。读的时候那几句就归他念，原来的归谁不受影响。",
+                body = "把这 ${AiJob.says.size} 句记成对应的人说的话。别的句子归谁不受影响。",
                 ok = "就这么划",
                 onOk = { askApply = false; AiJob.applyUnsure() },
                 onClose = { askApply = false },
@@ -1975,7 +2234,7 @@ private fun UnsureSheet(
     text: String,
     /** 章号 → 章名。 */
     titleOf: (Int) -> String,
-    /** 这一句在全书里的绝对位置。句库里记的是章内偏移，切前文必须换算。 */
+    /** 这一句在全书里的绝对位置。句库记的是章内偏移，用前换算。 */
     absOf: (com.pagefold.reader.book.Quote) -> Int,
     onAssign: (com.pagefold.reader.book.Quote, String) -> Unit,
     /** 翻到书里那一句。看不准的时候先看上下文，回来再划。 */
@@ -2216,14 +2475,19 @@ private fun StepPick(s: com.pagefold.reader.kit.Skin) {
 @Composable
 private fun StepDetail(s: com.pagefold.reader.kit.Skin) {
     val un = AiJob.mode == AiJob.Mode.UNSURE
-    ModeRow("详细", "把这个人还有一句话发给 AI", AiJob.deep && !un) {
+    val dp = AiJob.mode == AiJob.Mode.DROP
+    ModeRow("详细", "把这个人还有一句话发给 AI", AiJob.deep && !un && !dp) {
         AiJob.mode = AiJob.Mode.VOICE
         AiJob.deep = true
     }
     Spacer(Modifier.height(8.dp))
-    ModeRow("简单", "光发姓名和句数", !AiJob.deep && !un) {
+    ModeRow("简单", "光发姓名和句数", !AiJob.deep && !un && !dp) {
         AiJob.mode = AiJob.Mode.VOICE
         AiJob.deep = false
+    }
+    Spacer(Modifier.height(8.dp))
+    ModeRow("哪些不是人名", "名单里混进来的形容词、器物、半截词，剔掉", dp) {
+        AiJob.mode = AiJob.Mode.DROP
     }
     Spacer(Modifier.height(8.dp))
     ModeRow("把没认出来的句子分给人", "只发没人认领的那些，一句一句判给名单上的人", un) {
@@ -2278,11 +2542,41 @@ private fun ColumnScope.StepNames(
     s: com.pagefold.reader.kit.Skin,
     onAsk: () -> Unit,
     onPick: (String) -> Unit,
+    onSkip: () -> Unit,
 ) {
     val all = AiJob.pool
+    val skip = AiJob.skipping()
     val on = all.count { it.name in AiJob.sent }
+    /* 判名字那一档只发名字，名单上不摆句子。 */
+    val withLine = AiJob.deep && AiJob.mode != AiJob.Mode.DROP
     T("发 $on 个 · 一共 ${all.size} 个", size = 13)
     Spacer(Modifier.height(10.dp))
+
+    /* 已经分过组的人不必再排一遍。开着时下面那行能点进去看剔了谁、也能加回来。 */
+    if (AiJob.casted.isNotEmpty()) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                T("剔掉已经分过音色的人或组", size = 12)
+            }
+            Pill(AiJob.skipCasted) { AiJob.skipTo(it) }
+        }
+        if (AiJob.skipCasted) {
+            Row(
+                Modifier.fillMaxWidth().tap { onSkip() }.padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                T(
+                    "已剔 ${skip.size} 个" + if (AiJob.back.isNotEmpty()) "，捞回 ${AiJob.back.size} 个" else "",
+                    size = 11, color = s.inkDim, modifier = Modifier.weight(1f),
+                )
+                Text("看是谁 ›", fontSize = 11.sp, color = s.flame)
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
 
     /* 门槛：一个能写数的格子，默认 50，存进设置，退出再进不变。 */
     var gateText by remember { mutableStateOf(AiJob.gate.toString()) }
@@ -2301,21 +2595,73 @@ private fun ColumnScope.StepNames(
     }
     Spacer(Modifier.height(4.dp))
     T(
-        if (AiJob.deep) "这个数只是起手筛一遍。这一档只换句子 —— 想改人，回上一档选简单。"
+        if (withLine) "这个数只是起手筛一遍。这一档只换句子 —— 想改人，回上一档选简单。"
         else "这个数只是起手筛一遍。下面是「发」和「不发」：勾着的这一次才发，点一行就换。",
         size = 10, color = s.inkFaint,
     )
     Spacer(Modifier.height(10.dp))
 
+    /* 并好的组单独占一行：组里的人共用一个音色，摊成人名混在名单里看不出他们是一伙。 */
+    val groupsIn = AiJob.groupsInPool
+    val inGroup = groupsIn.flatMap { it.second }.toSet()
+    val rest = all.filter { it.name !in inGroup }
+    var opened by remember { mutableStateOf<Set<String>>(emptySet()) }
+
     /* 名单自己是滚的，表头和底下那两颗按钮钉住。 */
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-        items(all, key = { it.name }) { p ->
+        items(groupsIn, key = { "g:" + it.first }) { (label, members) ->
+        val hit = members.all { it in AiJob.sent }
+        val open = label in opened
+        val lines = members.sumOf { n -> all.firstOrNull { it.name == n }?.lines ?: 0 }
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .then(if (withLine) Modifier else Modifier.tap { AiJob.flipGroup(members) })
+                    .padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                T(
+                    label, size = 12,
+                    color = if (hit) s.ink else s.inkFaint,
+                    modifier = Modifier.weight(1f), maxLines = 1,
+                )
+                T("${members.size} 人 · $lines 句", size = 9, color = s.inkFaint)
+                if (!withLine) {
+                    Spacer(Modifier.width(10.dp))
+                    Tick(hit, "发", "不发")
+                }
+                Text(
+                    if (open) "˅" else "›",
+                    fontSize = 12.sp, color = s.inkFaint,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .tap { opened = if (open) opened - label else opened + label }
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                )
+            }
+            if (open) {
+                members.forEach { n ->
+                    val p = all.firstOrNull { it.name == n } ?: return@forEach
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 14.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        T(p.name, size = 11, color = s.inkDim, modifier = Modifier.weight(1f), maxLines = 1)
+                        T("${p.lines} 句", size = 9, color = s.inkFaint)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
+        }
+        items(rest, key = { it.name }) { p ->
         val hit = p.name in AiJob.sent
         Column(
             Modifier.fillMaxWidth()
                 /* 分档，是用户定的：· 简单 —— 每行点一下「发 / 留」，人是这儿定的；· 详细 —— 只换那一句台词，人不动。 */
                 .then(
-                    if (AiJob.deep) Modifier else Modifier.tap { AiJob.flip(p.name) }
+                    if (withLine) Modifier else Modifier.tap { AiJob.flip(p.name) }
                 )
                 .padding(vertical = 7.dp)
         ) {
@@ -2326,13 +2672,13 @@ private fun ColumnScope.StepNames(
                     modifier = Modifier.weight(1f), maxLines = 1,
                 )
                 T("${p.lines} 句", size = 9, color = s.inkFaint)
-                if (!AiJob.deep) {
+                if (!withLine) {
                     Spacer(Modifier.width(10.dp))
                     /* 两个字都要能读出「现在是什么状态」。 */
                     Tick(hit, "发", "不发")
                 }
             }
-            if (AiJob.deep) {
+            if (withLine) {
                 Spacer(Modifier.height(2.dp))
                 val one = AiJob.sampleOf(p)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2376,54 +2722,101 @@ private fun ColumnScope.StepNames(
 @Composable
 private fun AskSheet(onClose: () -> Unit) {
     val s = LocalSkin.current
+    val drop = AiJob.mode == AiJob.Mode.DROP
     Sheet("给 AI 的话", onClose) {
+        /* 思考开不开、想多深。关掉就是不给它思考那一段，回的会短也会糙。 */
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            T("让 AI 新造嗓音", size = 13, modifier = Modifier.weight(1f))
-            Pill(AiJob.design, { AiJob.design = it })
+            T("思考", size = 13, modifier = Modifier.weight(1f))
+            Pill(AiJob.think) { AiJob.thinkTo(it) }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
-
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            T("让 AI 使用的嗓音", size = 13, modifier = Modifier.weight(1f))
-            T(
-                "${AiJob.voiceUse.size} / ${AiJob.voiceAll.size}",
-                size = 10, color = s.inkFaint,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        if (AiJob.voiceAll.isEmpty()) {
-            T("音色库里一副都没有。先去定音里开一路声源。", size = 11, color = s.inkFaint)
-        } else {
+        if (AiJob.think) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("思考强度", size = 13, modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(8.dp))
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                AiJob.voiceAll.forEach { n ->
-                    PickChip(
-                        n,
-                        n in AiJob.voiceUse,
-                        {
-                            AiJob.voiceUse =
-                                if (n in AiJob.voiceUse) AiJob.voiceUse - n else AiJob.voiceUse + n
-                        },
-                    )
+                listOf("low" to "低", "high" to "中", "max" to "高").forEach { (v, label) ->
+                    PickChip(label, AiJob.depth == v, {
+                        AiJob.depthTo(if (AiJob.depth == v) "" else v)
+                    })
                 }
             }
+        }
+        /* 认不出是哪家的接口：让用户自己指一套字段，乱发会 400。 */
+        if (AiJob.autoWire().isEmpty()) {
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn("全给", { AiJob.voiceUse = AiJob.voiceAll.toSet() }, BtnKind.GHOST)
-                Btn("一副不给", { AiJob.voiceUse = emptySet() }, BtnKind.GHOST)
+            T("这一路认不出是哪家，思考参数由你指", size = 11, color = s.inkFaint)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                listOf("thinking" to "thinking.type", "enable" to "enable_thinking", "effort" to "reasoning_effort").forEach { (v, label) ->
+                    PickChip(label, (AiJob.curWire() ?: "") == v, {
+                        AiJob.wireTo(if ((AiJob.curWire() ?: "") == v) "" else v)
+                    })
+                }
             }
         }
-
         Spacer(Modifier.height(14.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
         Spacer(Modifier.height(12.dp))
+        if (!drop) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                T("让 AI 新造音色", size = 13, modifier = Modifier.weight(1f))
+                Pill(AiJob.design, { AiJob.design = it })
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
+
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("让 AI 使用的音色", size = 13, modifier = Modifier.weight(1f))
+                T(
+                    "${AiJob.voiceUse.size} / ${AiJob.voiceAll.size}",
+                    size = 10, color = s.inkFaint,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            if (AiJob.voiceAll.isEmpty()) {
+                T("音色库里一副都没有。先去定音里开一路声源。", size = 11, color = s.inkFaint)
+            } else {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    AiJob.voiceAll.forEach { n ->
+                        PickChip(
+                            n,
+                            n in AiJob.voiceUse,
+                            {
+                                AiJob.voiceUse =
+                                    if (n in AiJob.voiceUse) AiJob.voiceUse - n else AiJob.voiceUse + n
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("全给", { AiJob.voiceUse = AiJob.voiceAll.toSet() }, BtnKind.GHOST)
+                    Btn("一副不给", { AiJob.voiceUse = emptySet() }, BtnKind.GHOST)
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
+            Spacer(Modifier.height(12.dp))
+        }
         T("发出去的整段", size = 13)
         Spacer(Modifier.height(8.dp))
         Box(
@@ -2434,6 +2827,135 @@ private fun AskSheet(onClose: () -> Unit) {
         ) {
             T(AiJob.preview(), size = 9, color = s.inkDim, maxLines = 400)
         }
+    }
+}
+
+/** 剔掉的词。点一行捞回来，句子按存根回原主。 */
+@Composable
+private fun OffSheet(
+    names: List<String>,
+    onBack: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val s = LocalSkin.current
+    Sheet("剔掉的词", onClose) {
+        T(
+            if (names.isEmpty()) "这本书还没剔过词。"
+            else "一共 ${names.size} 个。点一行就捞回来，他那几句也跟着回去。",
+            size = 11, color = s.inkFaint,
+        )
+        Spacer(Modifier.height(10.dp))
+        if (names.isNotEmpty()) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+            items(names.size) { i ->
+                val n = names[i]
+                Row(
+                    Modifier.fillMaxWidth()
+                        .tap { onBack(n) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    T(n, size = 13, modifier = Modifier.weight(1f))
+                    Text("捞回来 ›", fontSize = 11.sp, color = s.flame)
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
+            }
+        }
+    }
+}
+
+/** 剔完那一屏：列出来，能留下几个；落盘另点。 */
+@Composable
+private fun ColumnScope.StepDrop(
+    s: com.pagefold.reader.kit.Skin,
+    onApply: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val all = AiJob.dropped
+    val keep = AiJob.keepDrop
+    if (all.isEmpty()) {
+        T("这一轮一个都没剔。", size = 13)
+        Spacer(Modifier.height(8.dp))
+        T("名单里没有它认成「不是人名」的词。", size = 10, color = s.inkFaint)
+        Spacer(Modifier.weight(1f))
+        Btn("知道了", onClose, BtnKind.PRIMARY, Modifier.fillMaxWidth())
+        return
+    }
+    T("剔掉 ${AiJob.dropNow().size} 个 · 留下 ${keep.size} 个", size = 13)
+    Spacer(Modifier.height(8.dp))
+    T(
+        "点一行就留下它。留下的不算「不是人名」，以后照旧认人、句子留在原主名下。",
+        size = 10, color = s.inkFaint,
+    )
+    Spacer(Modifier.height(10.dp))
+    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        items(all.size) { i ->
+            val d = all[i]
+            val out = d.name !in keep
+            Row(
+                Modifier.fillMaxWidth()
+                    .tap { AiJob.keepIt(d.name, out) }
+                    .padding(vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                T(d.name, size = 13, color = if (out) s.inkFaint else s.ink)
+                if (d.why.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    T(d.why, size = 9, color = s.inkFaint, maxLines = 1,
+                        modifier = Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.width(1.dp).weight(1f))
+                }
+                T(if (out) "剔掉" else "留下", size = 10, color = if (out) s.warn else s.ok)
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Btn("都不剔", { AiJob.dissolve() }, BtnKind.GHOST, Modifier.weight(1f))
+        Btn("用这些", onApply, BtnKind.PRIMARY, Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+/** 剔掉了谁。一行一个，点一下从剔除里捞回来。 */
+@Composable
+private fun SkipSheet(onClose: () -> Unit) {
+    val s = LocalSkin.current
+    val skipped = AiJob.casted.sortedByDescending { n ->
+        AiJob.pool.firstOrNull { it.name == n }?.lines ?: 0
+    }
+    Sheet("已经分过组的 ${skipped.size} 个", onClose) {
+        if (skipped.isEmpty()) {
+            T("这本书还没分过组。", size = 11, color = s.inkFaint)
+            return@Sheet
+        }
+        T("点一行就从剔除里捞回来，再点一下放回去。", size = 10, color = s.inkFaint)
+        Spacer(Modifier.height(6.dp))
+        skipped.forEach { n ->
+            val back = n in AiJob.back
+            Row(
+                Modifier.fillMaxWidth()
+                    .tap { AiJob.backTo(n, !back) }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                T(
+                    n, size = 12,
+                    color = if (back) s.flame else s.inkDim,
+                    modifier = Modifier.weight(1f), maxLines = 1,
+                )
+                T(
+                    if (back) "捞回来了" else "剔掉",
+                    size = 9, color = if (back) s.flame else s.inkFaint,
+                )
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.04f)))
+        }
+        Spacer(Modifier.height(10.dp))
+        Btn("都捞回来", {
+            AiJob.casted.forEach { AiJob.backTo(it, true) }
+        }, BtnKind.GHOST, Modifier.fillMaxWidth())
     }
 }
 
@@ -2515,17 +3037,30 @@ private fun ColumnScope.StepTalk(s: com.pagefold.reader.kit.Skin, onAbort: () ->
     }
     Spacer(Modifier.height(12.dp))
 
-    /* 一批一张，发出去的和它回的话贴在一起。最新那批在底下，往上翻能看前面的。 */
+    /* 一批一张，第一批在上，新的接在底下。滑走了就不跟，滑回底部再跟上。 */
+    val state = rememberLazyListState()
+    val list = AiJob.turns
+    var follow by remember { mutableStateOf(true) }
+    val dragged by state.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragged) { if (dragged) follow = false }
+    LaunchedEffect(Unit) {
+        snapshotFlow { state.canScrollForward }.collect { can -> if (!can) follow = true }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(100)
+            if (follow) runCatching { state.scrollBy(240f) }
+        }
+    }
     if (AiJob.turns.isEmpty()) {
         /* 第一批还没发出去：先给一句话，别让人对着空白等。 */
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopStart) {
             T("正在发出第一批…", size = 11, color = s.inkFaint)
         }
-    } else LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true) {
-        val list = AiJob.turns
-        /* 倒着铺：最新那一批贴在底下，跟聊天一个顺序。 */
-        items(list.size, key = { it }) { slot ->
-            val t = list[list.size - 1 - slot]
+    } else LazyColumn(Modifier.fillMaxWidth().weight(1f), state = state) {
+        /* 正着铺：第一批在最上，新的一批接在底下。 */
+        items(list.size) { slot ->
+            val t = list[slot]
             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 /* 发出去的那一段：折着，点开才看全文。 */
                 var open by remember(t.ask) { mutableStateOf(false) }
@@ -2544,21 +3079,46 @@ private fun ColumnScope.StepTalk(s: com.pagefold.reader.kit.Skin, onAbort: () ->
                     )
                     Spacer(Modifier.height(3.dp))
                     T(
-                        if (open) t.ask else preview(t.ask),
+                        if (open) t.ask else gist(),
                         size = 10, color = s.inkDim,
-                        maxLines = if (open) 60 else 3,
+                        maxLines = if (open) Int.MAX_VALUE else 4,
                     )
                 }
                 Spacer(Modifier.height(6.dp))
+                /* 推理模型的思考原文。有就摊开给人看，跟它在别处那个样子一样。 */
+                if (t.think.isNotBlank()) {
+                    var mind0 by remember(t.ask) { mutableStateOf(t.say.isBlank()) }
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(s.panelSink)
+                            .tap { mind0 = !mind0 }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        T(
+                            "思考了 " + String.format("%.1f", t.thinkSec) + " 秒" +
+                                if (mind0) "（点一下收起来）" else "（点一下看）",
+                            size = 9, color = s.inkFaint,
+                        )
+                        if (mind0) {
+                            Spacer(Modifier.height(3.dp))
+                            T(t.think, size = 10, color = s.inkDim, maxLines = Int.MAX_VALUE)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 Column(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .border(1.dp, s.hair, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    /* 折起来的那一行要写清这一批判出来几句 —— 回一串空 JSON，光看原文看不出有没有用。 */
+                    /* 折起来那一行写清这一批判出来几句。 */
                     T(
-                        if (!t.done) "它正在回…"
+                        if (!t.done) {
+                            if (t.think.isNotBlank() && t.say.isBlank()) "它正在想… 已有 ${t.thinkSec.toInt()} 秒"
+                            else "它正在回…"
+                        }
                         else if (t.got == 0) "它回的话 · 这一句都没判出来"
                         else if (t.got > 0) "它回的话 · 认出 ${t.got} 句"
                         else "它回的话",
@@ -2566,7 +3126,11 @@ private fun ColumnScope.StepTalk(s: com.pagefold.reader.kit.Skin, onAbort: () ->
                         color = if (t.done && t.got == 0) s.warn else s.inkFaint,
                     )
                     Spacer(Modifier.height(3.dp))
-                    T(t.say.ifBlank { "…" }, size = 10, color = s.ink, maxLines = 60)
+                    T(
+                        t.say.ifBlank { if (t.think.isNotBlank()) "（还在想，答案还没开始）" else "…" },
+                        size = 10, color = s.ink,
+                        maxLines = Int.MAX_VALUE,
+                    )
                 }
             }
         }
@@ -2594,11 +3158,10 @@ private fun ColumnScope.StepTalk(s: com.pagefold.reader.kit.Skin, onAbort: () ->
     )
 }
 
-/** 折起来那一行显示什么：跳过书名和「这一批几句」，直接摆头几句要判的话。 */
-private fun preview(body: String): String {
-    val at = body.indexOf("【题 1】")
-    val tail = if (at >= 0) body.substring(at + 6) else body
-    return tail.trim().replace("\n", " ").replace(Regex(" {2,}"), " ").take(120) + "…"
+/** 折起来那几行：书名，加上这一趟让它做什么。音色表和名单每批都在，折着的时候不占地方。 */
+private fun gist(): String {
+    val head = AiJob.ask.lineSequence().filter { it.isNotBlank() }.take(3).joinToString("\n").trim()
+    return "书名：" + AiJob.title.ifBlank { "这本书" } + "\n" + head
 }
 
 /** 第三档的「发哪些」：按章挑。 */
@@ -2626,7 +3189,7 @@ private fun ColumnScope.StepUnsurePick(
         AiJob.rangeOn()
     }
 
-    /* 字数按千分位写。四十几句凑不出一个「千字」，写成「约 0 千字」等于没写。 */
+    /* 字数按千分位写。 */
     val charsText = if (chars >= 10_000) "约 ${chars / 1000} 千字" else "约 $chars 字"
     T("发 $chosen 句 · $charsText", size = 13)
     Spacer(Modifier.height(4.dp))
@@ -2739,7 +3302,7 @@ private fun FlowAction(text: String, on: Boolean, s: com.pagefold.reader.kit.Ski
     Box(Modifier.fillMaxWidth().height(1.dp).background(s.ink.copy(alpha = 0.05f)))
 }
 
-/** 第五步（没认出那一档）：摆的是「这一句判给了谁」。点一行可以改，也可以划掉不要。 */
+/** 第五步（没认出那一档）：这一句判给了谁。点一行可以改，也可以划掉。 */
 @Composable
 private fun ColumnScope.StepUnsure(
     s: com.pagefold.reader.kit.Skin,
@@ -2753,7 +3316,7 @@ private fun ColumnScope.StepUnsure(
     Spacer(Modifier.height(4.dp))
     T("点一行可以换人；划掉的那句留着不动，下次还能再排。", size = 10, color = s.inkFaint)
 
-    /* 它自己报上来的两个人名单子。点一下就是「要 / 不要」。 */
+    /* 它自己报上来的两个人名。点一下是要或不要。 */
     if (AiJob.addNames.isNotEmpty() || AiJob.dropNames.isNotEmpty()) {
         Spacer(Modifier.height(10.dp))
         AiJob.addNames.forEach { n ->
@@ -2800,7 +3363,7 @@ private fun ColumnScope.StepUnsure(
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Btn("不看了", onQuit, BtnKind.GHOST, Modifier.weight(1f))
-        /* 剩下的还多的时候，主按钮是「再来一轮」——不然「就用这些」一按这张纸就收了，用户得从头再点一遍「让 AI 排」。 */
+        /* 剩下的还多时，主按钮是「再来一轮」。 */
         if (left > 0) {
             Btn("再来一轮（$left 句）", { AiJob.againRound() }, BtnKind.PRIMARY, Modifier.weight(1.4f))
             Btn("就先这样", onApply, BtnKind.GHOST, Modifier.weight(1f), enabled = rows.isNotEmpty())
@@ -2888,7 +3451,7 @@ private fun ColumnScope.StepPlan(
                 T("它判成不是人名的 ${p.drop.size} 个", size = 11, color = s.inkDim)
                 Spacer(Modifier.height(2.dp))
                 T(
-                    "勾上「留下」：还是发出去，跟着对白那副嗓子念。不勾就是这次不用它们，表里不会多出这个人。",
+                    "勾上「留下」：还是发出去，跟着对白那副音色念。不勾就是这次不用它们，表里不会多出这个人。",
                     size = 10, color = s.inkFaint,
                 )
                 Spacer(Modifier.height(4.dp))

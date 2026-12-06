@@ -69,7 +69,7 @@ object MiniMax {
             append("\"pitch\":").append(pitch.coerceIn(-12, 12))
             emotionOf(style)?.let { append(",\"emotion\":").append(quote(it)) }
             append("},")
-            /* voice_modify 是另一层：改的不是高低快慢，是嗓子的质地。 */
+            /* voice_modify 是另一层：改的不是高低快慢，是音色的质地。 */
             if (bright != 0 || soft != 0 || clear != 0 || fx.isNotBlank()) {
                 append("\"voice_modify\":{")
                 val parts = ArrayList<String>(4)

@@ -58,7 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 试听。只有单句：挑一副嗓子、写一句话、点试听。 */
+/** 试听。只有单句：挑一副音色、写一句话、点试听。 */
 @Composable
 fun PreviewScreen(
     s: Settings,
@@ -70,12 +70,12 @@ fun PreviewScreen(
 
     var custom by remember { mutableStateOf(app.box.custom()) }
 
-    /* 池子：现在开着的嗓源底下的全部音色。 */
+    /* 池子：现在开着的声源底下的全部音色。 */
     val pool = remember(custom, s.enginesJson, com.pagefold.reader.voice.SysCache.rev) {
         Catalog.ours(s.engines, custom)
     }
 
-    /* 一进这一页，手上就得先有一副嗓子。 */
+    /* 一进这一页，手上就得先有一副音色。 */
     val want = remember(pool, s.defaultVoice) {
         pool.firstOrNull { it.name == s.defaultVoice } ?: pool.firstOrNull()
     }
@@ -88,7 +88,7 @@ fun PreviewScreen(
     var err by remember { mutableStateOf<String?>(null) }
 
     /*
-* 这一页也能改这副嗓子怎么念，不用跳去音色页。
+* 这一页也能改这副音色怎么念，不用跳去音色页。
 */
     var rev by remember { mutableStateOf(0) }
     val probe = pick
@@ -107,7 +107,7 @@ fun PreviewScreen(
     }
     var draft by remember(probe?.id, rev) { mutableStateOf(savedTune) }
     val tuneDirty = draft != savedTune
-    // 在这一页开关嗓源，手上这副可能就没了。只补这一种情况，第一帧不走这里。
+    // 在这一页开关声源，手上这副可能就没了。只补这一种情况，第一帧不走这里。
     LaunchedEffect(pool) {
         val cur = pick
         if (cur == null || pool.none { it.id == cur.id }) pick = want
@@ -164,7 +164,7 @@ fun PreviewScreen(
         item {
             if (pool.isEmpty()) {
                 Box(Modifier.padding(horizontal = Sz.gutter)) {
-                    Hint("还没有可用的音色。到「定音」里打开一副嗓音，这里才有可选的。")
+                    Hint("还没有可用的音色。到「定音」里打开一副音色，这里才有可选的。")
                 }
             } else {
                 // 点了哪一副，哪一副排到最前。这个顺序在 LazyRow 外面算，里面不能调 remember。

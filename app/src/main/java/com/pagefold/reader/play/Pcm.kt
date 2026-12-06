@@ -80,7 +80,9 @@ object Pcm {
 
     private fun codec(f: File): Raw {
         val ex = MediaExtractor()
-        runCatching { ex.setDataSource(f.absolutePath) }.getOrElse { return Raw(ByteArray(0), 16000, 1) }
+        runCatching {
+            java.io.FileInputStream(f).use { ex.setDataSource(it.fd) }
+        }.getOrElse { return Raw(ByteArray(0), 16000, 1) }
         var track = -1
         for (i in 0 until ex.trackCount) {
             val m = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()

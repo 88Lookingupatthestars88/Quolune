@@ -16,7 +16,7 @@ import java.security.MessageDigest
 /** 一段合成结果：磁盘上的文件 + 容器格式。 */
 data class Clip(val file: File, val ext: String)
 
-/** 念过的一段，留个记号。只有音频文件是没法给人看的 —— 一堆 md5 文件名，谁也认不出哪句是哪句。 */
+/** 念过的一段：文件名、原文、音色、时间。 */
 data class LedgerEntry(
     val key: String,
     val text: String,
@@ -25,9 +25,13 @@ data class LedgerEntry(
     val ext: String,
     /** 这一条由试听生成，不属于书中正文。 */
     val trial: Boolean = false,
+    /** 合成出来了、还没念过。这种没有正文和音色，只在「合成的段落」里出现。 */
+    val pending: Boolean = false,
+    /** 界面上写在标题下面的那一格说明。空 = 什么都不写。 */
+    val note: String = "",
 )
 
-/** 合成调度。按音色自己属于哪副嗓子分流，几副嗓子可以同时开着。 */
+/** 合成调度。按音色所属的声源分流，几路声源可以同时开着。 */
 class Synth(private val ctx: Context, private val sys: SysVoice) {
 
     private var mimo = MiMo()
@@ -36,27 +40,105 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
     /** 每副音色自己那份调法。由 [com.pagefold.reader.App] 接进来。 */
     @Volatile var tunes: com.pagefold.reader.field.VoiceTune? = null
 
-    /** 念过的段落放 files/clips。正式区：账本指着它，界面上看得见、删得掉。 */
+    /** 音频落盘的后缀。内容是 wav 或 mp3，真实格式记在账本的 ext 里。播放走 fd，不看后缀。 */
+    private val DISK = "qla"
+
+    /** 念过的段落放 files/clips。正式区：账本指着它，界面上看得见、删掉。 */
     val cacheDir: File get() = File(ctx.filesDir, "clips").apply { mkdirs() }
 
-    /**
-     * 合成出来还没念的放应用缓存：不列账本，用户清缓存时能一并清掉。
-     * 念完那一刻才收进 [cacheDir]。
-     */
-    val pendingDir: File get() = File(ctx.cacheDir, "clips").apply { mkdirs() }
+    /** 合成出来还没念的。念完那一刻才收进 [cacheDir]；留不留由用户在库房里定。 */
+    val pendingDir: File get() = File(ctx.filesDir, "pending").apply { mkdirs() }
 
-    /* 账本文件必须声明在 init 上面。 */
+    /**
+     * 一个目录里 key → 文件。目录的 mtime 没变就交上一份。
+     *
+     * 库房那一屏逐行问「这一段多大」，一行一次 listFiles 就是几百次目录扫描，
+     * 整屏要几十秒。这里只扫一次。
+     */
+    private class DirIdx(val stamp: Long, val map: HashMap<String, File>)
+    private val idxCache = HashMap<String, DirIdx>()
+
+    private fun indexOf(dir: File): HashMap<String, File> {
+        val stamp = dir.lastModified()
+        idxCache[dir.path]?.let { if (it.stamp == stamp) return it.map }
+        val m = HashMap<String, File>(256)
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                val n = f.name
+                val dot = n.lastIndexOf('.')
+                if (dot <= 0) return@forEach
+                if (n.substring(dot + 1).lowercase() != DISK) return@forEach
+                m[n.substring(0, dot).lowercase()] = f
+            }
+        }
+        idxCache[dir.path] = DirIdx(stamp, m)
+        return m
+    }
+
+    /** 这一段的文件动过（新写、删掉），索引作废。 */
+    private fun touch() {
+        idxCache.clear()
+    }
+
+    /** 备下的音频：文件名 → 文件。 */
+    private val offlineAt = java.util.concurrent.ConcurrentHashMap<String, File>()
+    @Volatile private var offlineListed = false
+
+    /** 扫一遍 offline 目录，填 [offlineAt]。 */
+    private fun offlineIndex() {
+        if (offlineListed) return
+        offlineListed = true
+        runCatching {
+            Offline.root(ctx).listFiles()?.forEach { b ->
+                if (!b.isDirectory) return@forEach
+                b.listFiles()?.forEach { d ->
+                    if (!d.isDirectory) return@forEach
+                    d.listFiles()?.forEach { f ->
+                        if (!f.isFile || f.name.endsWith(".jsonl")) return@forEach
+                        offlineAt[f.name.lowercase()] = f
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 备下这一段：音频挪进这一章自己的目录，账写进 index.jsonl。
+     *
+     * 这一段要是「听过的那份」（在 [cacheDir]），就建一条硬链接过去、原文件留着：
+     * 两边各删各的，删听过的那些不会把备下的连带删掉。
+     */
+    fun parkOffline(bookId: String, ch: Int, clip: Clip, text: String, voice: String) {
+        if (bookId.isBlank()) return
+        val f = clip.file
+        if (!f.isFile) return
+        /* 已经在这一章的目录里就不必再记一行账。 */
+        val home = runCatching { Offline.dir(ctx, bookId, ch).canonicalPath }.getOrNull()
+        if (home != null && runCatching { f.parentFile?.canonicalPath }.getOrNull() == home) {
+            offlineListed = true
+            offlineAt[f.name.lowercase()] = f
+            return
+        }
+        val heard = runCatching { f.parentFile?.canonicalPath == cacheDir.canonicalPath }
+            .getOrDefault(false)
+        val dst = Offline.park(ctx, bookId, ch, f, text, voice, keep = heard) ?: return
+        offlineListed = true
+        offlineAt[dst.name.lowercase()] = dst
+    }
+
+    /* 账本文件声明在 init 上面。 */
     private val ledgerFile = File(ctx.filesDir, "clips.json")
     private val ledgerBak = File(ctx.filesDir, "clips.json.bak")
     private val gson = com.google.gson.Gson()
     private var ledgerMem: MutableList<LedgerEntry>? = null
-    /** 账本读不出来的那一次。读不出来和「本来就没有」必须分开：前者一旦被当成空账本写回去，所有条目的原文就永久没了 —— 音频还在，字没了。 */
+    /** 账本读不出来的那一次。读坏和「本来就没有」要分开：当成空账本写回去，条目的原文就没了。 */
     private var ledgerBroken = false
 
     /** 账本只有一份。两三路合成同时记账、界面同时在读，读改写都要过这把锁。 */
     private val bookLock = Any()
 
-    /** 记账不占播的那条线程。念完一句就往盘上写一遍账，写在主线程上就是每句卡一下。 */
+    /** 记账用的线程。不占播放那条。 */
     private val house = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
     )
@@ -72,10 +154,10 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
     /** 电平归一化的版本。只有把声音改成另一个电平才抬。 */
     private val LEVEL = 1
 
-    /** 本机引擎念一句最多等这么久。它不联网，正常一句一两秒。 */
+    /** 本机引擎单句合成的等待上限。 */
     private val SYS_WAIT = 15_000L
 
-    /** 旧账里由扫目录补出来的那一类条目写的字。念的时候没人记下原文，认不出是哪一段。 */
+    /** 旧账里由扫目录补出来的那一类条目写的字，认不出是哪一段。 */
     private val LEGACY_BLANK = "（早先念的一段，没留下字）"
 
     /** 把 rev 抬格前的音频清一次。 */
@@ -92,7 +174,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
 
     /**
      * 清掉半截的本机引擎音频。引擎边合成边写，写的时候 wav 头里没有长度，
-     * 正常音频都被 [Wav.fix] 补过，所以「头里没长度、文件又小」就是没写完的。只清一次。
+      * 正常音频都被 [Wav.fix] 补过，「头里没长度、文件又小」就是没写完的。只清一次。
      */
     private fun sweepHalf() = runCatching {
         val mark = File(ctx.filesDir, "clips.half")
@@ -102,62 +184,6 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
                 if (!f.isFile || !f.name.endsWith(".wav", true)) return@forEach
                 if (f.length() >= 40_000L) return@forEach
                 if (half(f)) f.delete()
-            }
-        }
-        mark.writeText("1")
-    }
-
-    /**
-     * 念过、但没记下原文的那一批，挪进应用缓存。账本里不列这些，
-     * 留在 files/clips 里界面上看不见就永远删不掉。只做一次。
-     */
-    private fun parkLegacy(list: List<LedgerEntry>) = runCatching {
-        val mark = File(ctx.filesDir, "clips.parked")
-        if (mark.exists()) return@runCatching
-        val dir = File(ctx.cacheDir, "legacy-clips")
-        list.forEach { e ->
-            val orphan = e.text.isNullOrBlank() || e.text == LEGACY_BLANK
-            if (!orphan) return@forEach
-            val key = e.key.orEmpty()
-            if (key.isBlank() || key.contains('/') || key.contains('\\')) return@forEach
-            listOf("wav", "mp3").forEach { ext ->
-                val f = File(cacheDir, "$key.$ext")
-                if (!f.isFile) return@forEach
-                runCatching {
-                    dir.mkdirs()
-                    val dst = File(dir, f.name)
-                    if (!f.renameTo(dst)) {
-                        f.copyTo(dst, true)
-                        f.delete()
-                    }
-                }
-            }
-        }
-        mark.writeText("1")
-    }
-
-    /**
-     * 盘上有、账上没有的音频，挪进应用缓存。账本读坏的那一次不搬。只做一次。
-     */
-    private fun parkOrphans(list: List<LedgerEntry>) = runCatching {
-        if (ledgerBroken) return@runCatching
-        val mark = File(ctx.filesDir, "clips.orphan")
-        if (mark.exists()) return@runCatching
-        val known = list.mapTo(HashSet()) {
-            it.key.orEmpty().lowercase() + "." + it.ext.orEmpty().lowercase()
-        }
-        val dir = File(ctx.cacheDir, "legacy-clips")
-        cacheDir.listFiles()?.forEach { f ->
-            if (!f.isFile) return@forEach
-            if (f.name.contains(".part")) return@forEach
-            if (known.contains(f.name.lowercase())) return@forEach
-            runCatching {
-                dir.mkdirs()
-                val dst = File(dir, f.name)
-                if (!f.renameTo(dst)) {
-                    f.copyTo(dst, true)
-                    f.delete()
-                }
             }
         }
         mark.writeText("1")
@@ -181,6 +207,24 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             i += 8 + size + (size and 1)
         }
         return false
+    }
+
+    /**
+     * 合成的段落过了这么多天就删。0 或负数 = 一直留。
+     *
+     * @return 删掉的条数。只是清缓存，书、句子、派角都不动
+     */
+    fun sweepKeep(days: Int): Int {
+        if (days <= 0) return 0
+        val cut = System.currentTimeMillis() - days * 24L * 3600 * 1000
+        /* 按 ledger 算：念过的按记账时刻，还没念的按落盘时刻，一本书都不漏。 */
+        val old = synchronized(bookLock) {
+            ledger().filter { it.at in 1 until cut }.map { it.key }
+        }
+        if (old.isEmpty()) return 0
+        /* 分批放锁：整批拿着锁删，播放那边要一直等它。 */
+        old.chunked(64).forEach { part -> dropAll(part) }
+        return old.size
     }
 
     /** 清掉一小时前还没写完的临时文件。进程被杀、断电会留下这些半截货。 */
@@ -214,7 +258,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         cfg = s
     }
 
-    /** 这一段走哪副嗓源：先按音色的 engine 找嗓源 id，再按嗓源类型找，最后取第一路开着的。 */
+    /** 这一段走哪副声源：先按音色的 engine 找声源 id，再按声源类型找，最后取第一路开着的。 */
     private fun route(s: Settings, v: Voice): EngineCfg? {
         s.engines.firstOrNull { it.id == v.engine }?.let { return it }
         val src = runCatching { VoiceSource.valueOf(v.engine.uppercase()) }.getOrNull()
@@ -230,7 +274,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         }
 
     /**
-     * 不同音色、不同段落判定必须分开，否则换了嗓音/换了调子还在放旧音频。
+     * 不同音色、不同段落判定分开，换音色或调子要换音频。
      *
      * 语速和音调不进指纹 —— 它们由播放器设，同一段音频能按任何速度放。
      * [bakeSpeed] / [bakePitch] 是烘进声音里的那一份（对外当朗读引擎时才有），它得进。
@@ -277,15 +321,22 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
     }
 
     fun cached(key: String): Clip? {
-        for (ext in listOf("wav", "mp3")) {
-            /* 先看还没念的那一份：命中就省一次合成。 */
-            for (dir in listOf(pendingDir, cacheDir)) {
-                val f = File(dir, "$key.$ext")
-                if (!f.exists()) continue
-                if (sound(f)) return Clip(f, ext)
-                /* 坏文件当场烧掉，让调用方重新合成，不留着反复播。 */
-                runCatching { f.delete() }
-            }
+        offlineIndex()
+        /* 先认备下的那一份。 */
+        val name = "$key.$DISK".lowercase()
+        val off = offlineAt[name]
+        if (off != null) {
+            if (sound(off)) return Clip(off, DISK)
+            offlineAt.remove(name)
+            runCatching { off.delete() }
+        }
+        /* 再看还没念的那一份：命中就省一次合成。 */
+        for (dir in listOf(pendingDir, cacheDir)) {
+            val f = File(dir, "$key.$DISK")
+            if (!f.exists()) continue
+            if (sound(f)) return Clip(f, DISK)
+            /* 坏文件当场烧掉，让调用方重新合成，不留着反复播。 */
+            runCatching { f.delete() }
         }
         return null
     }
@@ -335,7 +386,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
     }
 
     /**
-     * 把一段字节落成缓存文件。六个服务分支都走这里，别处不要再自己拼临时文件名。
+     * 把一段字节落成缓存文件。六个服务分支都走这里。
      *
      * @param gain wav 的电平，百分数。各家回来的响度差得远，这里拉齐到同一个基准再按它增减。
      */
@@ -343,7 +394,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         /* wav 的头补齐：边合成边回的那几家，data 长度是占位，播放器按它解析会判坏。 */
         val body = if (ext == "wav") Wav.level(Wav.fix(bytes), gain) else bytes
         if (body.size < 512) throw java.io.IOException("只回了 ${body.size} 字节，不像一段声音")
-        val dst = File(pendingDir, "$k.$ext")
+        val dst = File(pendingDir, "$k.$DISK")
         val tmp = File(pendingDir, "$k." + System.nanoTime().toString(36) + ".part")
         try {
             tmp.writeBytes(body)
@@ -359,6 +410,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             runCatching { dst.delete() }
             throw java.io.IOException("这一段没合成完整，重来")
         }
+        touch()
         return dst
     }
 
@@ -391,19 +443,19 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         val mine = one ?: tunes?.let { t -> if (t.has(v.id)) t.of(v.id) else null }
         val own = mine ?: com.pagefold.reader.field.Vt(volume = 100, mood = "")
         val sp = bakeSpeed.coerceIn(50, 300)
-        /* 这一块的语气音高叠在嗓源自己那一格上。播放器改不了音高，只能烘进声音里。 */
+        /* 这一块的语气音高叠在声源自己那一格上。播放器改不了音高，只能烘进声音里。 */
         val pitchPct = (bakePitch + (r?.pitch ?: 0)).coerceIn(50, 200)
         val volPct = own.volume.coerceIn(50, 200)
 
         val ext: String
         val file: File
-        // 按**协议**分流，不按 engine 字符串。engine 现在可能是某一副嗓源的 id。
+        // 按协议分流，不按 engine 字符串。engine 可能是某一副声源的 id。
         val proto = protocolOf(s, v)
-        /* 模型不对，请求根本不发。这一条不是防呆，是防对面的沉默：小米那套口收到不认识的 model 不报错。 */
+        /* 模型不对就不发请求。小米那套口收到不认识的 model 不报错。 */
         val eng = route(s, v)
         if (proto != "system") {
-            // 拦截要用**真正会发的那个名字**，不是嗓源格子上那个：
-            // 设计/克隆音色各走各的模型，三者可能都不同。
+            // 拦截用真正会发的那个名字，不是声源格子上那个。
+            // 设计、克隆音色各走各的模型，三者可能都不同。
             val used = if (proto == "mimo") MiMo.modelFor(v, eng) else eng?.modelOr().orEmpty()
             val role = if (proto == "mimo" && (v.kind == "design" || v.kind == "clone")) v.kind else ""
             /* 拦下来的理由原样带出去，别在这一层再压成一句话。 */
@@ -413,7 +465,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             "volc" -> {
                 // 火山豆包：自己的口，自己的 resource id，自己的 speaker。
                 // 音调在这一家的 post_process 里，不在 audio_params 里。
-                val e = route(s, v) ?: throw java.io.IOException("这副嗓源不在了，去定音里重新挑一副")
+                val e = route(s, v) ?: throw java.io.IOException("这个声源不在了，去定音里重新挑一副")
                 val bytes = Volc.mp3(
                     base = e.base ?: "",
                     key = e.key ?: "",
@@ -433,7 +485,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             "minimax" -> {
                 // MiniMax：自己的口，音频回来是十六进制。
                 // voice_setting 里四格都是它真认的：speed / vol / pitch / emotion。
-                val e = route(s, v) ?: throw java.io.IOException("这副嗓源不在了，去定音里重新挑一副")
+                val e = route(s, v) ?: throw java.io.IOException("这个声源不在了，去定音里重新挑一副")
                 val bytes = MiniMax.mp3(
                     base = e.base ?: "",
                     key = e.key ?: "",
@@ -458,7 +510,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             "bailian" -> {
                 // 阿里百炼：JSON 里给一个音频地址，要再下一次。
                 // 这家的 input 只有文字、音色、语种三样，快慢和音调只能交给播放器。
-                val e = route(s, v) ?: throw java.io.IOException("这副嗓源不在了，去定音里重新挑一副")
+                val e = route(s, v) ?: throw java.io.IOException("这个声源不在了，去定音里重新挑一副")
                 val bytes = Bailian.mp3(
                     base = e.base ?: "",
                     key = e.key ?: "",
@@ -483,7 +535,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             }
             "deepseek" -> {
                 // DeepSeek：自己的口，回来是 24 kHz 单声道 wav。没有语速这一格，快慢交给播放器。
-                val e = route(s, v) ?: throw java.io.IOException("这副嗓源不在了，去定音里重新挑一副")
+                val e = route(s, v) ?: throw java.io.IOException("这个声源不在了，去定音里重新挑一副")
                 val bytes = Deepseek.wav(
                     base = e.base ?: "",
                     key = e.key ?: "",
@@ -495,7 +547,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             }
             "speech" -> {
                 // 标准口：POST /v1/audio/speech，直接回音频。没有这一支，填 OpenAI 的地址也念不出声。
-                val e = route(s, v) ?: throw java.io.IOException("这副嗓源不在了，去定音里重新挑一副")
+                val e = route(s, v) ?: throw java.io.IOException("这个声源不在了，去定音里重新挑一副")
                 val model = e.modelOr()
                 val silicon = com.pagefold.reader.field.Caps.isSilicon(model)
                 val bytes = Speak.mp3(
@@ -565,8 +617,8 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             if (e.text.isNullOrBlank()) return@forEach
             /* 早年扫目录补进来的条目一并清掉，不看 voice。 */
             if (e.text == LEGACY_BLANK) return@forEach
-            val ext = e.ext.orEmpty().lowercase().ifBlank { "wav" }
-            if (ext != "wav" && ext != "mp3") return@forEach
+            val ext = e.ext.orEmpty().lowercase().ifBlank { DISK }
+            if (ext != "wav" && ext != "mp3" && ext != DISK) return@forEach
             out.add(
                 e.copy(
                     key = key,
@@ -639,8 +691,6 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             return empty
         }
         /* 先挪文件，再剔条目 —— 剔完就不知道是哪几个文件了。 */
-        parkLegacy(parsed)
-        parkOrphans(parsed)
         val list = ledgerClean(parsed)
         ledgerMem = list
         // 剔掉过东西就立刻写回：坏行留在盘上，每开一次应用都要再洗一遍。
@@ -700,6 +750,23 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         val here = runCatching { f.parentFile?.canonicalPath == cacheDir.canonicalPath }
             .getOrDefault(false)
         if (here) return clip
+        /* 备下的那一份要留着：往正式区建一条硬链接，两边各删各的。
+           搬走等于把用户备好的章吃掉了。 */
+        val parked = runCatching { f.absolutePath.startsWith(Offline.root(ctx).absolutePath) }
+            .getOrDefault(false)
+        if (parked) {
+            val dst = File(cacheDir, f.name)
+            if (!dst.isFile) {
+                val linked = runCatching {
+                    android.system.Os.link(f.absolutePath, dst.absolutePath)
+                    true
+                }.getOrDefault(false)
+                if (!linked) runCatching { f.copyTo(dst, true) }
+            }
+            return if (dst.isFile) Clip(dst, clip.ext) else clip
+        }
+        /* 搬走之后，offline 索引里不再认它。 */
+        offlineAt.remove(f.name.lowercase())
         val dst = File(cacheDir, f.name)
         if (!dst.isFile && !f.renameTo(dst)) {
             runCatching {
@@ -709,6 +776,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         }
         if (!dst.isFile) return null
         runCatching { if (f.exists()) f.delete() }
+        touch()
         return Clip(dst, clip.ext)
     }
 
@@ -727,53 +795,74 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
                 trial = trial,
             )
         )
-        /* 账本不截断。只留最后 400 行的话，盘上有一千五百段，页面上只列得出四百段，剩下那一千多段看不见也就删不掉。 */
+        /* 账本不截断。页面上列不出来的条目删不掉。 */
         ledgerSave(list)
     }
 
     /**
-     * 念过的段落，新的在前。
+     * 合成出来的段落，新的在前。
      *
-     * 只列账上有字的那几条。盘上有、账上没有的是合成出来还没念的（预取的、备章的），
-     * 不在这本账里；账上有、盘上没有的销掉。
+     * 账上有字的那几条是念过的；盘上有、账上没有的是合成出来还没念的，[pending] 为 true，
+     * 没有正文也没有音色。账上有、盘上没有的销掉。
      */
     fun ledger(): List<LedgerEntry> = synchronized(bookLock) {
         val list = ledgerLoad()
-        /* key.ext → 文件。一千五百段时逐条 exists() 是三千次 stat，一次扫目录就够。 */
-        val onDisk = HashMap<String, File>(2048)
-        runCatching {
-            cacheDir.listFiles()?.forEach { f ->
-                if (!f.isFile) return@forEach
-                val name = f.name
-                val dot = name.lastIndexOf('.')
-                if (dot <= 0) return@forEach
-                val ext = name.substring(dot + 1).lowercase()
-                if (ext != "wav" && ext != "mp3") return@forEach
-                // 临时的半截文件不是一段念过的书。
-                if (name.contains(".part")) return@forEach
-                onDisk[name.substring(0, dot).lowercase() + "." + ext] = f
-            }
-        }
+        val onDisk = indexOf(cacheDir)
         val alive = list.filter { e ->
-            val f = onDisk[e.key.lowercase() + "." + e.ext.lowercase()] ?: return@filter false
+            val f = onDisk[e.key.lowercase()] ?: return@filter false
             f.length() > 512
         }
         /* 账本读坏过就不写回：那时手里这份是空的，写回去会盖掉原文。 */
         if (!ledgerBroken && alive.size != list.size) ledgerSave(alive)
-        alive.sortedByDescending { it.at }
+        /*
+         * 盘上有、账上没有的也要列出来：不列就既看不见也删不掉。
+         * 念过的正式区里也会有这种 —— 账坏过、或者是一段被销了账的旧录音。
+         */
+        val booked = HashSet<String>(alive.size * 2)
+        alive.forEach { booked += it.key.lowercase() }
+        val rest = ArrayList<LedgerEntry>(64)
+        onDisk.forEach { (k, f) ->
+            if (!booked.add(k)) return@forEach
+            rest += LedgerEntry(k, "", "", f.lastModified(), DISK, pending = true, note = "没记账")
+        }
+        indexOf(pendingDir).forEach { (k, f) ->
+            if (f.length() <= 512) return@forEach
+            if (!booked.add(k)) return@forEach
+            rest += LedgerEntry(k, "", "", f.lastModified(), DISK, pending = true, note = "还没念")
+        }
+        (alive + rest).sortedByDescending { it.at }
     }
 
-    fun sizeOf(key: String, ext: String): Long =
-        File(cacheDir, key + "." + ext).let { if (it.exists()) it.length() else 0L }
+    /** 这一段在盘上哪儿。念过的在 [cacheDir]，还没念的在 [pendingDir]，备下的在 offline。 */
+    fun fileOf(key: String, ext: String): File? {
+        val k = key.lowercase()
+        indexOf(cacheDir)[k]?.let { if (it.length() > 512) return it }
+        indexOf(pendingDir)[k]?.let { if (it.length() > 512) return it }
+        offlineIndex()
+        return offlineAt["$k.$DISK"]?.takeIf { it.isFile }
+    }
 
-    /** 删掉一段念过的。文件先走，账随后销。 */
+    fun sizeOf(key: String, ext: String): Long = fileOf(key, ext)?.length() ?: 0L
+
+    /**
+     * 这一段在盘上的那几个文件。文件名后缀只用来落盘，不认扩展名。
+     */
+    private fun filesOf(key: String): List<File> {
+        val k = key.lowercase()
+        val out = ArrayList<File>(2)
+        indexOf(cacheDir)[k]?.let { out += it }
+        indexOf(pendingDir)[k]?.let { out += it }
+        return out
+    }
+
+    /** 删掉一段。文件先走，账随后销。删不掉的不销账。 */
     fun drop(key: String): Boolean = synchronized(bookLock) {
-        var gone = false
-        listOf("wav", "mp3").forEach { ext ->
-            val f = File(cacheDir, key + "." + ext)
-            if (f.exists() && f.delete()) gone = true
+        var gone = true
+        filesOf(key).forEach { if (it.exists() && !it.delete()) gone = false }
+        if (gone) {
+            touch()
+            ledgerSave(ledgerLoad().filterNot { it.key.equals(key, ignoreCase = true) })
         }
-        ledgerSave(ledgerLoad().filterNot { it.key == key })
         gone
     }
 
@@ -786,19 +875,29 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
     fun dropAll(keys: Collection<String>, onTick: ((Int) -> Unit)? = null): Int =
         synchronized(bookLock) {
         if (keys.isEmpty()) return 0
-        var n = 0
-        var gone = 0
-        keys.forEach { key ->
-            n++
-            listOf("wav", "mp3").forEach { ext ->
-                val f = File(cacheDir, key + "." + ext)
-                if (f.exists() && f.delete()) gone++
+        val want = keys.mapTo(HashSet(keys.size * 2)) { it.lowercase() }
+        val hit = HashMap<String, MutableList<File>>(want.size * 2)
+        listOf(cacheDir, pendingDir).forEach { dir ->
+            indexOf(dir).forEach { (k, f) ->
+                if (k in want) hit.getOrPut(k) { ArrayList<File>(1) } += f
             }
+        }
+        var n = 0
+        val removed = HashSet<String>(want.size * 2)
+        want.forEach { k ->
+            n++
+            var ok = true
+            hit[k]?.forEach { if (it.exists() && !it.delete()) ok = false }
+            if (ok) removed += k
             if (onTick != null && n % 64 == 0) onTick(n)
         }
-        ledgerSave(ledgerLoad().filterNot { it.key in keys })
+        /* 删不掉的那几条留着账：销了账文件就成了谁也认不出的垃圾。 */
+        if (removed.isNotEmpty()) {
+            touch()
+            ledgerSave(ledgerLoad().filterNot { it.key.lowercase() in removed })
+        }
         onTick?.invoke(n)
-        gone
+        removed.size
         }
 
     fun usage(): Pair<Long, Int> {
@@ -810,6 +909,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
     }
 
     fun clearAll(): Int = synchronized(bookLock) {
+        touch()
         ledgerSave(emptyList())
         val files = cacheDir.listFiles() ?: return 0
         var n = 0
@@ -817,14 +917,4 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         n
     }
 
-    fun prune(maxBytes: Long) {
-        val files = cacheDir.listFiles()?.filter { it.isFile } ?: return
-        var total = files.sumOf { it.length() }
-        if (total <= maxBytes) return
-        files.sortedBy { it.lastModified() }.forEach { f ->
-            if (total <= maxBytes) return@forEach
-            total -= f.length()
-            f.delete()
-        }
-    }
 }

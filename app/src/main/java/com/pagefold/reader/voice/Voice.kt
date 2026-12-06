@@ -10,14 +10,19 @@ data class Voice(
     val id: String,
     val name: String,
     val kind: String,          // preset / design / clone / system
-    val engine: String,        // mimo / system / 嗓源 id
+    val engine: String,        // mimo / system / 声源 id
     val param: String,
     val desc: String = "",
     val gender: String = "",   // f / m / ""
     val age: String = "",      // young / middle / old
     val tags: List<String> = emptyList(),
     val builtin: Boolean = false,
+    /** 用户起的名。空 = 用出厂那个 [name]。 */
+    val alias: String = "",
 ) {
+    /** 界面上写出来的名字。引用仍然走 [name]，改名不影响谁在用哪一副。 */
+    fun title(): String = alias.ifBlank { name }
+
     val modelId: String
         get() = when (kind) {
             "design" -> "mimo-v2.5-tts-voicedesign"
@@ -56,6 +61,7 @@ class VoiceBox(ctx: Context) {
                         gender = v.gender ?: "",
                         age = v.age ?: "",
                         tags = v.tags ?: emptyList(),
+                        alias = v.alias ?: "",
                     )
                 }.getOrNull()?.takeIf { it.name.isNotBlank() }
             }
@@ -120,6 +126,26 @@ class VoiceBox(ctx: Context) {
 /** 内置音色目录。不落盘，每次拼在自定义前面。 */
 object Catalog {
 
+    /** 用户改过的名字，键是音色 id。由 [com.pagefold.reader.App.boot] 灌进来。 */
+    @Volatile private var aliasMap: Map<String, String> = emptyMap()
+
+    fun loadAlias(next: Map<String, String>) {
+        aliasMap = next
+    }
+
+    /** 给一副音色套上改过的名字。名字本体不动，引用不断。 */
+    fun mask(v: Voice): Voice =
+        aliasMap[v.id]?.takeIf { it.isNotBlank() }?.let { v.copy(alias = it) } ?: v
+
+    private fun maskAll(list: List<Voice>): List<Voice> = list.map(::mask)
+
+    /** 这个名字现在显示成什么。改名只动显示，引用仍然是 [Voice.name]。 */
+    fun shown(name: String, custom: List<Voice>): String {
+        if (name.isBlank()) return name
+        val v = all(custom).firstOrNull { it.name == name || it.param == name }
+        return v?.title() ?: name
+    }
+
     val MIMO: List<Voice> = listOf(
         Voice("mimo_bingtang", "冰糖", "preset", "mimo", "冰糖", "甜美活泼的少女音", "f", "young", listOf("甜", "少女"), true),
         Voice("mimo_moli", "茉莉", "preset", "mimo", "茉莉", "温柔知性的女声", "f", "middle", listOf("知性", "温柔"), true),
@@ -131,37 +157,37 @@ object Catalog {
         Voice("mimo_dean", "Dean", "preset", "mimo", "Dean", "English male", "m", "middle", listOf("en"), true),
     )
 
-    fun all(custom: List<Voice>): List<Voice> = MIMO + custom
+    fun all(custom: List<Voice>): List<Voice> = maskAll(MIMO + custom)
 
     /** 现在真正能用的那些音色，含本机朗读引擎的话音。 */
     fun ours(
         engines: List<com.pagefold.reader.field.EngineCfg>,
         custom: List<Voice>,
     ): List<Voice> {
-        val on = engines.filter { it.on }.map { it.src }.toSet()
+        val on = engines.filter { it.on }
         if (on.isEmpty()) return emptyList()
+        val srcs = on.map { it.src }.toSet()
         val out = ArrayList<Voice>(24)
-        if (com.pagefold.reader.field.VoiceSource.SYSTEM in on) {
-            engines.filter { it.on && it.protocol == "system" }
+        if (com.pagefold.reader.field.VoiceSource.SYSTEM in srcs) {
+            on.filter { it.protocol == "system" }
                 .forEach { e -> out += local(e) }
         }
-        if (com.pagefold.reader.field.VoiceSource.MIMO in on) {
+        if (com.pagefold.reader.field.VoiceSource.MIMO in srcs) {
             out += MIMO.filter { it.engine == "mimo" }
             out += custom.filter { it.engine == "mimo" }
         }
-        // 「添一副」建出来的嗓源：音色名直接写在嗓源上（OpenAI 的 alloy、硅基的 alex…），
-        // 这里照着列出来。不然一副新嗓源开起来是空的，得先手工造音色才能听 —— 那道坎不该有。
-        engines.filter { it.on && it.protocol in com.pagefold.reader.field.Presets.WITH_VOICES }.forEach { e ->
+        // 「添一副」建出来的声源：音色名直接写在声源上（OpenAI 的 alloy、硅基的 alex…）。
+        on.filter { it.protocol in com.pagefold.reader.field.Presets.WITH_VOICES }.forEach { e ->
             e.voiceList().forEach { tok -> out += spoken(e, tok) }
             out += custom.filter { it.engine == e.id }
         }
-        if (com.pagefold.reader.field.VoiceSource.OPENAI in on) {
+        if (com.pagefold.reader.field.VoiceSource.OPENAI in srcs) {
             out += custom.filter { it.engine != "mimo" && it.engine != "system" }
         }
-        return out
+        return maskAll(out)
     }
 
-    /** 按嗓子分组，给界面用。念不出声的不出现。 */
+    /** 按音色分组，给界面用。念不出声的不出现。 */
     fun groups(
         engines: List<com.pagefold.reader.field.EngineCfg>,
         custom: List<Voice>,
@@ -179,16 +205,16 @@ object Catalog {
                 com.pagefold.reader.field.VoiceSource.OPENAI ->
                     custom.filter { it.engine != "mimo" && it.engine != "system" }
             }
-            // 标准口的嗓源自己带着音色名，一并列出来；它底下自造的音色也挂这里。
+            // 标准口的声源自己带着音色名，一并列出来；它底下自造的音色也挂这里。
             val mine2 = if (e.protocol in com.pagefold.reader.field.Presets.WITH_VOICES) {
                 e.voiceList().map { spoken(e, it) } + custom.filter { it.engine == e.id }
             } else mine
-            e.name to mine2
+            e.name to maskAll(mine2)
         }.filter { it.second.isNotEmpty() }
     }
 
     /**
-     * 本机嗓源底下配的那一副话音，挂在这条嗓源的 id 上。
+     * 本机声源底下配的那一副话音，挂在这条声源的 id 上。
      *
      * 话音表是按包名缓存的（[SysCache]），这里把它认到具体那一条上。
      */

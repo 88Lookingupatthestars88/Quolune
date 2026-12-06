@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,6 +14,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 /**
 * 一路「会想事」的接口。
@@ -27,6 +29,8 @@ data class ChatCfg(
     val model: String = "",
     val on: Boolean = false,
     val auth: String? = null,
+    /** 思考参数发哪一套：thinking / enable / effort / none。空 = 按地址和模型名自动认。 */
+    val thinkWire: String? = null,
 ) {
     fun authKind(): String = (auth ?: "").ifBlank {
         if ((base ?: "").contains("xiaomimimo")) "api-key" else "bearer"
@@ -97,7 +101,7 @@ object ChatPresets {
 
     fun byId(id: String): ChatPreset? = ALL.firstOrNull { it.id == id }
 
-    /** 按地址认是谁家。同一家常有新旧两个域名，所以按关键字认，不按整串比。 */
+    /** 按地址认是谁家。同一家常有新旧两个域名，按关键字认。 */
     fun of(base: String): ChatPreset? {
         val b = (base ?: "").trim().lowercase()
         if (b.isEmpty()) return null
@@ -141,6 +145,7 @@ object Chats {
                     key = e.key ?: "",
                     model = e.model ?: "",
                     auth = (e.auth ?: "").ifBlank { ChatPresets.byId(e.id)?.auth ?: "bearer" },
+                    thinkWire = e.thinkWire ?: "",
                 )
             }.getOrNull()
         }.filterNotNull().toMutableList()
@@ -160,6 +165,66 @@ object Chats {
         if ((e.key ?: "").isBlank()) return "还没填钥匙"
         Auth.why(e.key)?.let { return it }
         return null
+    }
+
+    /**
+     * 这一路发思考参数用哪套写法，认不出就返回空串、不发。
+     * thinking=thinking:{type}（DeepSeek、智谱、Kimi K2.x、方舟、MiMo）；enable=enable_thinking（百炼、硅基）；effort=reasoning_effort（Kimi K3、OpenAI 推理型号）。
+     */
+    fun wireOf(cfg: ChatCfg): String {
+        val pick = (cfg.thinkWire ?: "").trim()
+        if (pick.isNotEmpty()) return pick
+        val b = (cfg.base ?: "").lowercase()
+        val m = (cfg.model ?: "").lowercase()
+        return when {
+            b.isBlank() -> ""
+            b.contains("deepseek") -> "thinking"
+            b.contains("bigmodel") || b.contains("zhipu") || b.contains("z.ai") -> "thinking"
+            b.contains("moonshot") -> if (m.startsWith("kimi-k3")) "effort" else "thinking"
+            b.contains("volces") || b.contains("ark.cn") -> "thinking"
+            b.contains("dashscope") || b.contains("aliyuncs") -> "enable"
+            b.contains("siliconflow") -> "enable"
+            b.contains("xiaomimimo") -> "thinking"
+            b.contains("openai.com") -> if (m.startsWith("o1") || m.startsWith("o3") ||
+                m.startsWith("o4") || m.startsWith("gpt-5") || m.startsWith("gpt-6")
+            ) "effort" else ""
+            else -> ""
+        }
+    }
+
+    /**
+     * 三档换成这一路认的档位。空 = 这一家没有强度这一说。
+     *
+     * @param level low / high / max（界面上是低 / 中 / 高）
+     */
+    fun effortOf(cfg: ChatCfg, level: String, wire: String = wireOf(cfg)): String {
+        if (level.isBlank()) return ""
+        val b = (cfg.base ?: "").lowercase()
+        val m = (cfg.model ?: "").lowercase()
+        return when {
+            /* OpenAI 自家只有 low / medium / high，发 max 是 400。 */
+            b.contains("openai.com") -> when (level) {
+                "low" -> "low"
+                "max" -> "high"
+                else -> "medium"
+            }
+            /* 百炼的档位是 low / high / xhigh。 */
+            b.contains("dashscope") || b.contains("aliyuncs") -> when (level) {
+                "low" -> "low"
+                "max" -> "xhigh"
+                else -> "high"
+            }
+            /* Kimi K2.x 只有开关，没有强度。 */
+            b.contains("moonshot") && !m.startsWith("kimi-k3") -> ""
+            /* 硅基只有少数几款认 reasoning_effort，其余发了不报错也不生效。 */
+            b.contains("siliconflow") -> ""
+            wire == "effort" || wire == "thinking" -> when (level) {
+                "low" -> "low"
+                "max" -> "max"
+                else -> "high"
+            }
+            else -> level
+        }
     }
 
     /** 拉清单之后自动挑一个：先按这家认的那几个挑，挑不到取第一个。 */
@@ -273,6 +338,14 @@ object Chat {
         system: String,
         user: String,
         onDelta: (String) -> Unit,
+        /** 推理模型先吐的那一段「怎么想的」。它不是答案，不拼进返回值。 */
+        onThink: (String) -> Unit = {},
+        /** 让不让它想。false 时按各家的关思考字段发。 */
+        think: Boolean = true,
+        /** 想多深：low / high / max。空 = 不发这个字段，用对面默认。 */
+        depth: String = "",
+        /** 被打断时已吐出的半截。非空就让模型接着写。 */
+        tail: String = "",
     ): String = withContext(Dispatchers.IO) {
         val base = (cfg.base ?: "").trim()
         if (base.isBlank()) throw IOException("还没填接口地址")
@@ -284,6 +357,16 @@ object Chat {
             addProperty("model", model)
             addProperty("temperature", 0.3)
             addProperty("stream", true)
+            /* 思考开关各家字段不一样：thinking:{type} 一家，enable_thinking 另一家，
+             * reasoning_effort 只表达强度。认不出是哪家就不发，用对面默认。 */
+            val wire = Chats.wireOf(cfg)
+            val effort = Chats.effortOf(cfg, depth, wire)
+            if (wire == "thinking") {
+                add("thinking", JsonObject().apply { addProperty("type", if (think) "enabled" else "disabled") })
+            } else if (wire == "enable") {
+                addProperty("enable_thinking", think)
+            }
+            if (think && effort.isNotBlank()) addProperty("reasoning_effort", effort)
             add("messages", JsonArray().apply {
                 add(JsonObject().apply {
                     addProperty("role", "system")
@@ -293,6 +376,17 @@ object Chat {
                     addProperty("role", "user")
                     addProperty("content", user)
                 })
+                if (tail.isNotBlank()) {
+                    add(JsonObject().apply {
+                        addProperty("role", "assistant")
+                        addProperty("content", tail)
+                    })
+                    add(JsonObject().apply {
+                        addProperty("role", "user")
+                        addProperty("content", "上面这段是上一次写到一半断掉的。从断掉的那个字接着往下写完，" +
+                            "一个字都不要重复，也不要重新开头。")
+                    })
+                }
             })
         }.toString()
 
@@ -301,29 +395,41 @@ object Chat {
             .post(payload.toRequestBody(json))
             .build()
 
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                val err = resp.body?.string().orEmpty()
-                throw IOException(say(resp.code, err))
+        /* 暂停要把连接一起掐掉 —— 只 cancel 协程，阻塞着的读还会一直读到完。 */
+        val call = http.newCall(req)
+        coroutineContext[Job]?.invokeOnCompletion { why ->
+            if (why is kotlinx.coroutines.CancellationException) runCatching { call.cancel() }
+        }
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty()
+                    throw IOException(say(resp.code, err))
+                }
+                val src = resp.body?.source() ?: throw IOException("对面没给内容")
+                val out = StringBuilder(256)
+                while (!src.exhausted()) {
+                    val line = src.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val body = line.substring(5).trim()
+                    if (body.isEmpty() || body == "[DONE]") continue
+                    val d = runCatching {
+                        JsonParser.parseString(body).asJsonObject
+                            .getAsJsonArray("choices")?.firstOrNull()
+                            ?.asJsonObject?.getAsJsonObject("delta")
+                    }.getOrNull() ?: continue
+                    /* 推理模型先吐 reasoning_content，正文要等它想完才开始。 */
+                    val mind = d.get("reasoning_content")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                    if (mind.isNotEmpty()) { onThink(mind); continue }
+                    val delta = d.get("content")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                    if (delta.isEmpty()) continue
+                    out.append(delta)
+                    onDelta(delta)
+                }
+                out.toString()
             }
-            val src = resp.body?.source() ?: throw IOException("对面没给内容")
-            val out = StringBuilder(256)
-            while (!src.exhausted()) {
-                val line = src.readUtf8Line() ?: break
-                if (!line.startsWith("data:")) continue
-                val body = line.substring(5).trim()
-                if (body.isEmpty() || body == "[DONE]") continue
-                val delta = runCatching {
-                    JsonParser.parseString(body).asJsonObject
-                        .getAsJsonArray("choices")?.firstOrNull()
-                        ?.asJsonObject?.getAsJsonObject("delta")
-                        ?.get("content")?.takeIf { !it.isJsonNull }?.asString
-                }.getOrNull().orEmpty()
-                if (delta.isEmpty()) continue
-                out.append(delta)
-                onDelta(delta)
-            }
-            out.toString()
+        } finally {
+            runCatching { call.cancel() }
         }
     }
 

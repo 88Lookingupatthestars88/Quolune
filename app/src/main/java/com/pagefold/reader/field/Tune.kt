@@ -17,8 +17,9 @@ object Tune {
         Triple("paraGap2", "段间距", "段落间的额外空白，0 表示仅换行"),
         Triple("turn", "翻法", "0 左右翻，1 上下滚"),
         // ── 读法 ──
+        Triple("leadChars", "起播先合多少字", "起播只等这一块合完。调小出声快，后面容易接不上"),
+        Triple("headFirst", "先念第一行就出声", "起播只合第一行，不等整块"),
         Triple("prefetchChars", "先备多少字", "往后提前合成的字数。开到一半就停，不够再接"),
-        Triple("chunkChars", "一行最多多少字", "单行超过这么多就在最近的句末切开。只在原书一段特别长时才用得上"),
         Triple("cacheChapters", "往后先备几章", "当前章之后预缓存并存入本机的章数"),
         Triple("gapMs", "两句之间歇多久", "句与句之间的停顿，单位毫秒"),
         Triple("reqIntervalMs", "传输间隔", "向同一服务商发起两次请求的最小间隔，本机限流，与合成速度无关"),
@@ -34,8 +35,9 @@ object Tune {
         "padH" -> intArrayOf(8, 48, 2)
         "paraGap2" -> intArrayOf(0, 40, 2)
         "turn" -> intArrayOf(0, 1, 1)
+        "leadChars" -> intArrayOf(60, 400, 20)
+        "headFirst" -> intArrayOf(0, 1, 1)
         "prefetchChars" -> intArrayOf(600, 12000, 300)
-        "chunkChars" -> intArrayOf(200, 1800, 100)
         "cacheChapters" -> intArrayOf(0, 20, 1)
         "gapMs", "reqIntervalMs" -> intArrayOf(0, 3000, 100)
         "retry" -> intArrayOf(0, 5, 1)
@@ -50,8 +52,9 @@ object Tune {
         "padH" -> "dp"
         "paraGap2" -> "sp"
         "turn" -> ""
+        "leadChars" -> "字"
+        "headFirst" -> ""
         "prefetchChars" -> "字"
-        "chunkChars" -> "字"
         "cacheChapters" -> "章"
         "gapMs", "reqIntervalMs", "retryDelayMs" -> "毫秒"
         "retry" -> "次"
@@ -65,8 +68,9 @@ object Tune {
         "padH" -> s.padH
         "paraGap2" -> s.paraGap
         "turn" -> if (s.turn == TurnMode.FLIP) 0 else 1
+        "leadChars" -> s.leadChars
+        "headFirst" -> if (s.headFirst) 1 else 0
         "prefetchChars" -> s.prefetchChars
-        "chunkChars" -> s.chunkChars
         "cacheChapters" -> s.cacheChapters
         "gapMs" -> s.gapMs
         "reqIntervalMs" -> s.reqIntervalMs
@@ -76,6 +80,18 @@ object Tune {
         else -> 0
     }
 
+    /**
+     * 只属于这一本的几格：预缓存的起止章，以及起始章跟不跟着正在读的那一章。
+     * 它们不是全局设置，界面单独摆在「预缓存」底下，但 [encode] 要留着。
+     */
+    private val LOCAL = setOf("prepStart", "prepEnd", "prepFollow")
+
+    /** 不进界面的键。[encode] 也要留着。 */
+    private val HIDDEN = setOf("chunkChars")
+
+    /** [encode] 认的键：全局那套加上 [LOCAL] 与 [HIDDEN]。 */
+    private val KEEP = KEYS.map { it.first }.toSet() + LOCAL + HIDDEN
+
     private val gson = Gson()
     private val type = object : TypeToken<Map<String, Int>>() {}.type
 
@@ -84,7 +100,7 @@ object Tune {
         else runCatching { gson.fromJson<Map<String, Int>>(json, type) }.getOrNull() ?: emptyMap()
 
     fun encode(m: Map<String, Int>): String =
-        if (m.isEmpty()) "" else gson.toJson(m.filterKeys { it in KEYS.map { k -> k.first } })
+        if (m.isEmpty()) "" else gson.toJson(m.filterKeys { it in KEEP })
 
     /** 把这本书的改动摊到全局上。 */
     fun apply(s: Settings, json: String): Settings {
@@ -97,7 +113,9 @@ object Tune {
         if (m.containsKey("paraGap2")) out = out.copy(paraGap = m.getValue("paraGap2").coerceIn(0, 40))
         if (m.containsKey("turn")) out = out.copy(turnMode = if (m.getValue("turn") == 0) "FLIP" else "SCROLL")
         if (m.containsKey("prefetchChars")) out = out.copy(prefetchChars = m.getValue("prefetchChars"))
-        if (m.containsKey("chunkChars")) out = out.copy(chunkChars = m.getValue("chunkChars"))
+        if (m.containsKey("leadChars")) out = out.copy(leadChars = m.getValue("leadChars").coerceIn(60, 400))
+        if (m.containsKey("headFirst")) out = out.copy(headFirst = m.getValue("headFirst") != 0)
+        if (m.containsKey("chunkChars")) out = out.copy(chunkChars = m.getValue("chunkChars").coerceIn(200, 2000))
         if (m.containsKey("cacheChapters")) out = out.copy(cacheChapters = m.getValue("cacheChapters"))
         if (m.containsKey("gapMs")) out = out.copy(gapMs = m.getValue("gapMs"))
         if (m.containsKey("reqIntervalMs")) out = out.copy(reqIntervalMs = m.getValue("reqIntervalMs"))

@@ -597,7 +597,7 @@ fun Field(
     placeholder: String,
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
-    /** 单行框会被裁掉后半截，光标走到末尾时前面又看不见。要给书名这种长文本留几行。 */
+    /** 单行框会裁掉后半截，光标走到末尾时前面看不见。书名这种长文本留几行。 */
     maxLines: Int = 1,
     minHeight: Dp = 46.dp,
 ) {

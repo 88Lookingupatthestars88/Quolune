@@ -55,10 +55,7 @@ import com.pagefold.reader.kit.Rule
 import com.pagefold.reader.kit.Sz
 import com.pagefold.reader.kit.tap
 
-/**
- * 已同意的条款版本。条款改到要重新征求同意时，换成一个大于此前所有值的数。
- * 5.0 之前存过 3，往小改会让那批机器一次都不弹。
- */
+/** 已同意的条款版本。条款改到要重新征求同意时，换成一个大于此前所有值的数；往小改，存过更大值的那批机器一次都不弹。 */
 const val CONSENT_REV = 11
 
 /**

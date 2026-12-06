@@ -30,7 +30,7 @@ data class Settings(
     val shelfBg: String = "auto",       // 旧字段，只用来迁移
     val shelfDim: Int = 55,             // 旧字段，界面上已经不给调了
     val bgJson: String = "",            // {"shelf":"image:/…|0.6|0|0|1.0", …}
-    val enginesJson: String = "",       // 嗓子列表
+    val enginesJson: String = "",       // 音色列表
     /** 会想事的那几路接口（派角时用）。 */
     val chatJson: String = "",
 
@@ -40,7 +40,7 @@ data class Settings(
     val uiRev: Int = 0,
     /** 已同意的条款版本。0 = 没同意过。政策大改时把 Consent.CONSENT_REV 换成一个更大的数。 */
     val consentRev: Int = 0,
-    /** 是否已同意《声音样本处理说明》。false = 第一次点「复刻嗓音」时先问。 */
+    /** 是否已同意《声音样本处理说明》。false = 第一次点「复刻音色」时先问。 */
     val voiceConsent: Boolean = false,
 
     // 阅读
@@ -56,7 +56,7 @@ data class Settings(
     val mimoBase: String = "https://api.xiaomimimo.com",
     val sysEngine: String = "",
     val sysVoice: String = "",
-    val style: String = "平静",          // 情绪档（单嗓子时用）
+    val style: String = "平静",          // 情绪档（单音色时用）
     val narratorStyle: String = "",     // 旁白自己的风格。空 = 跟 style
     val dialogStyle: String = "",       // 对白自己的风格。空 = 跟 style
     val speed: Int = 100,               // 语速 50-200
@@ -64,17 +64,24 @@ data class Settings(
 
     // 多角色朗读
     val castOn: Boolean = true,
-    // 旁白与对白各一副。名字对应的音色不存在时，由 AutoCast 按开着的嗓源换过去。
-    val narratorVoice: String = "白桦",
-    val defaultVoice: String = "茉莉",
+    // 旁白与对白各一副。空 = 还没挑。
+    val narratorVoice: String = "",
+    val defaultVoice: String = "",
     val rulesJson: String = "",
     /** 全局角色表（CastBook 的 JSON）。单本自己的在 BookMeta.castJson，优先。 */
     val castJson: String = "",
 
     // 朗读节奏
-    val chunkChars: Int = 400,          // 单行上限。超过就在句末切一刀
+    /** 一条 Line 的上限，超过就在句末切一刀。不进界面，改它要重跑认人。 */
+    val chunkChars: Int = 400,
     val prefetchChars: Int = 3600,      // 往后先合成多少字
+    /** 每章第一块的上限。起播只等这一块合完。 */
+    val leadChars: Int = 160,
+    /** 起播只合第一行，不等整块。 */
+    val headFirst: Boolean = false,
     val cacheChapters: Int = 5,         // 新书默认备几章
+    /** 念过的段落留多少天。0 = 一直留。 */
+    val audioKeep: Int = 30,
     val gapMs: Int = 500,               // 段间间隔
     val reqIntervalMs: Int = 600,       // 两次请求之间歇多久
     val concurrency: Int = 2,           // 同时发几条
@@ -95,24 +102,28 @@ data class Settings(
     // 缓存上限，0 = 不限。只用来显示。
     val cacheMaxMb: Int = 0,
 
-    // ── 怎么分配（让 AI 分组派嗓子） ──
+    // ── 怎么分配（让 AI 分组派音色） ──
     /**
 * 「几句话以上才发」。用户自己写，默认 50，存进存档。
 */
     val aiGate: Int = 50,
     /** 发给 AI 的那段「怎么分」的说明。 */
     val aiPrompt: String = "",
-    /** 准 AI 自己造嗓音。只有能造的那一路开着（目前是小米）才作数；没有这一格时派角永远是「从现成的里挑」。 */
+    /** 让 AI 想不想。关掉就是不给它思考那一段。 */
+    val aiThink: Boolean = true,
+    /** 想多深：low / medium / high。空 = 用对面默认。 */
+    val aiDepth: String = "",
+    /** 准 AI 自己造音色。只有能造的那一路开着才作数。 */
     val aiDesign: Boolean = false,
-    /** 准它用的那几副嗓子，逗号分隔。 */
+    /** 准它用的那几副音色，逗号分隔。 */
     val aiVoices: String = "",
-    /** 派角里那一串嗓子的展开状态。默认展开；收起来之后下次进来还是收着。 */
+    /** 派角里那一串音色的展开状态。默认展开；收起来之后下次进来还是收着。 */
     val aiVoiceOpen: Boolean = true,
 ) {
     val turn: TurnMode get() = runCatching { TurnMode.valueOf(turnMode) }.getOrDefault(TurnMode.FLIP)
     val engineKind: EngineKind get() = runCatching { EngineKind.valueOf(engine) }.getOrDefault(EngineKind.MIMO)
 
-    /** 准它用的那几副嗓子。null = 还没定过（那就是库里有的全给）。 */
+    /** 准它用的那几副音色。null = 还没定过（那就是库里有的全给）。 */
     val aiVoiceSet: Set<String>?
         get() = when {
             aiVoices.isBlank() -> null
@@ -121,7 +132,7 @@ data class Settings(
                 .map { it.trim() }.filter { it.isNotBlank() }.toSet()
         }
 
-    /** 能造嗓音的那一路（小米）开着没有。 */
+    /** 能造音色的那一路（小米）开着没有。 */
     val canDesign: Boolean
         get() = engines.any { it.on && it.src == VoiceSource.MIMO }
 
@@ -265,7 +276,7 @@ class Field(ctx: Context) {
         val had = runCatching { stored.get("uiRev")?.asInt ?: 0 }.getOrDefault(0)
 
         if (had < 1) out = out.copy(dark = false, choseHome = false)
-        // 二版起：嗓子一律先关着，由用户自己拨。钥匙地址都留着。
+        // 存档早于第 2 版：音色一律先关着，由用户自己拨。钥匙地址都留着。
         if (had < 2) out = out.copy(enginesJson = Engines.encode(out.engines.map { it.copy(on = false) }))
         // 请求间隔落在 100..2000，存档里更小的值抬到 100。
         if (had < 3 && out.reqIntervalMs >= 2000) out = out.copy(reqIntervalMs = 600)

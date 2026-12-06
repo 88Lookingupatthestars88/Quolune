@@ -41,7 +41,7 @@ object Bg {
 
     private const val MAX_SIDE = 1600
 
-    /* 换过一张图就加一。界面读它决定要不要重新取图 —— 路径不变，文件时间也会撞。 */
+    /* 换过一张图就加一。路径不变，界面靠它知道要重新取图。 */
     private val tick = mutableIntStateOf(0)
 
     /** 这一页的图存在哪儿。文件名固定，换图就覆盖同一个文件。 */

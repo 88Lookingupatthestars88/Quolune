@@ -55,7 +55,7 @@ class TtsEngine : TextToSpeechService() {
                     Locale.SIMPLIFIED_CHINESE,
                     android.speech.tts.Voice.QUALITY_HIGH,
                     android.speech.tts.Voice.LATENCY_NORMAL,
-                    // false：让系统不要把这几副嗓子藏起来。
+                    // false：不让系统藏起这几副音色。
                     // 真联网是引擎自己的事，不该由 framework 拿这句话卡人。
                     false,
                     setOf("zh", v.engine),
@@ -65,7 +65,7 @@ class TtsEngine : TextToSpeechService() {
         return out
     }
 
-    /** API 21 起，setLanguage 实际是「取这个 locale 的默认嗓音，再 setVoice」。 */
+    /** API 21 起，setLanguage 实际是「取这个 locale 的默认音色，再 setVoice」。 */
     override fun onGetDefaultVoiceNameFor(lang: String?, country: String?, variant: String?): String {
         val l = lang?.lowercase(Locale.ROOT).orEmpty()
         val ok = l == "zho" || l == "chi" || l == "cmn" || l.startsWith("zh")
@@ -88,7 +88,7 @@ class TtsEngine : TextToSpeechService() {
 
     private fun tag(v: Voice): String = "tl:" + v.id
 
-    /** 调用方挑的是哪副嗓子。空 = 没指定，按默认那副念。 */
+    /** 调用方挑的是哪副音色。空 = 没指定，按默认那副念。 */
     private fun voiceNameOf(r: SynthesisRequest): String? =
         runCatching { r.voiceName }.getOrNull()?.takeIf { it.isNotBlank() }
 
@@ -111,7 +111,7 @@ class TtsEngine : TextToSpeechService() {
             return
         }
 
-        // 先把「开始了」告诉系统。这一步必须在任何慢事之前。
+        // 先把「开始了」告诉系统，排在慢事之前。
         val began = runCatching {
             callback.start(RATE, AudioFormat.ENCODING_PCM_16BIT, 1)
         }.getOrDefault(TextToSpeech.ERROR)

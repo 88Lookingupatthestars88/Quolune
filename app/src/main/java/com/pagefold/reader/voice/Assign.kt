@@ -6,7 +6,7 @@ import com.pagefold.reader.book.CastBook
 import com.pagefold.reader.book.CastName
 import com.pagefold.reader.book.CastRole
 
-/** 让一个大模型把名单分成组、给每组派一副嗓子。这里有三个不变量，任何一条坏了这一份结果就不能用：一、不许多出人来。 */
+/** 让一个大模型把名单分成组、给每组派一副音色。这里有三个不变量，任何一条坏了这一份结果就不能用：一、不许多出人来。 */
 object Assign {
 
     /**
@@ -14,8 +14,8 @@ object Assign {
 *
 * @param name    组名。可能是一个人，也可能只是标签。
 * @param members 这一组的人。含组名本人（如果他是人的话）。
-* @param voice   这一组用的嗓子名。
-* @param desc    design 那一路才有的：一句嗓音描述，直接当 MiMo 的 voice 发出去。
+* @param voice   这一组用的音色名。
+* @param desc    design 那一路才有的：一句音色描述，直接当 MiMo 的 voice 发出去。
 */
     data class Group(
         val name: String,
@@ -32,7 +32,7 @@ object Assign {
 * 一份排好的结果。只活在预览纸上 —— 用户点「用这份」之前，一个字都不落盘。
 *
 * @param design true = 让模型写描述、本地造音色（小米那一路）；false = 从现有音色里挑。
-* @param notes  校验时替它改过的地方，摆给用户看。改了什么要说，不然他不知道该信哪儿。
+ * @param notes 校验时替它改过的地方，摆给用户看。
 */
     data class Plan(
         val groups: List<Group>,
@@ -43,7 +43,7 @@ object Assign {
         val heads: Int get() = groups.sumOf { it.members.size }
     }
 
-    /** 造出来的音色 + 「组名 → 实际嗓子名」。名字撞了要加后缀，所以必须对一遍。 */
+    /** 造出来的音色 + 组名到实际音色名。名字撞了加后缀，所以要对一遍。 */
     data class Batch(val voices: List<Voice>, val voiceName: Map<String, String>) {
         companion object {
             val NONE = Batch(emptyList(), emptyMap())
@@ -57,12 +57,14 @@ object Assign {
 只回一段 JSON，不要解释、不要寒暄、不要代码块围栏。
 名单里的人一个不少、一个不多；不许编名单以外的名字，也不许把一个人分到两组。"""
 
-    /** 出厂的「怎么分」：先说身份和材料，再说优先用已给的音色，再说主角必须各有各的嗓子。 */
+    /** 出厂的怎么分：先说身份和材料，再说优先用已给的音色，再说主角各有各的音色。 */
     const val ASK = """你现在是一位有声书的编导。名单里是这本书的角色，名字后面是他在这本书里说过多少句。
 先从我已经提供给你的音色里挑：**句数最多的那几个主角必须一人一副，彼此要听得出差别**，不能两个主角共用一副。
 配角可以几个人共用一副；句数很少的（十来句、几句话）按身份并进相近的一组，不要一个人单开一副。
-组名优先用这一组里的一个名字（这个人也算这一组的成员，要写进 members）；凑不出来才用类称：众臣、武将、内侍、宫女、门客、士兵、百姓、医者、胡人、少年。
+组名：一个人独占一副音色的，就写他这个人的名字。
+两个人以上共用一副的，必须用一群人的称呼（众臣、武将、内侍、宫女、门客、士兵、百姓、医者、胡人、少年），不许拿其中某一个人的名字当组名。
 独用一副音色的组最多四十个；再多就并组 —— 独用的太多，听起来像一个人在换腔。
+名单里标着「属「某组」」的人，用户已经把这几个人并成了一组，用一副音色念。这一组必须回成一个 groups 项：name 原样写那个组名，members 写这一组全部的人。
 drop 只放「明显不是人名」的：形容词、器物、泛称、半截短语。拿不准的留着，不要 drop。"""
 
     // ── 另一档：把没认出是谁说的话分给人 ──────────────────────
@@ -159,7 +161,7 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
     /**
 * 读回「第几题归谁」。
 *
-* @param namesOf 题号 → 那一题的名单。每一章的名单不同，所以按题号查，不按整批。
+ * @param namesOf 题号到那一题的名单。按题号查，不按整批。
 * @param count   这一批发出去几道。有的模型从 0 起编号，靠它把序号抬回 1 起。
 * @return 题号 → 名字。名字对不上名单的那一项直接丢掉 —— 宁可留着没认出来，也不能凭空多出一个人。
 */
@@ -239,20 +241,11 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
         ask: String = "",
         /** 详细那一路：每人后面带一句他说过的话。简单那一路只报名字和句数。 */
         withSample: Boolean = true,
+        /** 人名 → 他已经归在哪一组。名单上按这一栏摆，模型才知道这几个人是一伙。 */
+        groupOf: Map<String, String> = emptyMap(),
     ): String = buildString {
         append("书名：").append(title.ifBlank { "这本书" }).append('\n')
-        append("说话人一共 ").append(pool.size).append(" 个。名单如下，每行是：")
-        append(if (withSample) "名字|台词数|他说过的一句话" else "名字|台词数")
-        append('\n')
-        append("---\n")
-        pool.sortedByDescending { it.lines }.forEach { p ->
-            append(p.name.trim()).append('|').append(p.lines)
-            if (withSample) append('|').append(one(p.sample))
-            append('\n')
-        }
-        append("---\n\n")
-        append(ask.ifBlank { ASK }).append('\n').append('\n')
-        /* 现成的嗓子永远先给，随名单一起发出去。 */
+        /* 现成的音色摆在名单前面。 */
         if (voices.isNotEmpty()) {
             append("准用的音色（voice 一栏把名字原样抄过去，一个字都别改）：\n")
             voices.forEach { v ->
@@ -263,14 +256,30 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
             }
             append('\n')
         }
+        append("说话人一共 ").append(pool.size).append(" 个。名单如下，每行是：")
+        append(if (withSample) "名字|台词数|他说过的一句话" else "名字|台词数")
+        if (groupOf.isNotEmpty()) append("|属哪一组")
+        append('\n')
+        append("---\n")
+        pool.sortedByDescending { it.lines }.forEach { p ->
+            append(p.name.trim()).append('|').append(p.lines)
+            if (withSample) append('|').append(one(p.sample))
+            if (groupOf.isNotEmpty()) {
+                append('|')
+                append(groupOf[p.name]?.takeIf { it.isNotBlank() }?.let { "属「$it」" }.orEmpty())
+            }
+            append('\n')
+        }
+        append("---\n\n")
+        append(ask.ifBlank { ASK }).append('\n').append('\n')
         if (design) {
             if (voices.isEmpty()) {
-                append("库里一副现成的都没有，这一趟全部由你自己开：voice 填组名，desc 写一句嗓音描述。\n")
+                append("库里一副现成的都没有，这一趟全部由你自己开：voice 填组名，desc 写一句音色描述。\n")
             } else {
-                append("上面这些实在挑不出合适的，你可以自己开一副：voice 填组名，desc 写一句嗓音描述，六十字以内，只写「什么年纪、什么性别、什么音色、什么语气」。\n")
+                append("上面这些实在挑不出合适的，你可以自己开一副：voice 填组名，desc 写一句音色描述，六十字以内，只写「什么年纪、什么性别、什么音色、什么语气」。\n")
             }
             append("例：中年男声，低沉偏沙，语速慢，压着说话，带一点不耐烦。\n")
-            append("不许写「声音」「嗓音」这类没信息的话；同一伙的配角用相近的描述，只改年纪和音色，让人听得出他们是一路的。\n")
+            append("不许写「声音」「音色」这类没信息的话；同一伙的配角用相近的描述，只改年纪和音色，让人听得出他们是一路的。\n")
             append("gender 填 m 或 f，age 填 young（少年）/ middle（中年）/ old（老年）。\n\n")
         } else {
             append("只能从上面这些里挑。挑不出一模一样的，挑最接近的；真挑不出来就把最像的那一副给这一组，别自造。\n\n")
@@ -281,11 +290,23 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
     /** 返回格式。不给改：改一个键名，整份结果就解析不出来。 */
     fun part(design: Boolean): String = if (design) {
         """返回格式（这一段不许改）：
-{"groups":[{"name":"组名","members":["人","人"],"voice":"嗓子或组名","desc":"一句嗓音描述","gender":"m","age":"middle"}],"drop":[{"name":"名字","why":"八个字以内"}]}"""
+{"groups":[{"name":"组名","members":["人","人"],"voice":"音色或组名","desc":"一句音色描述","gender":"m","age":"middle"}],"drop":[{"name":"名字","why":"八个字以内"}]}"""
     } else {
         """返回格式（这一段不许改）：
 {"groups":[{"name":"组名","members":["人","人"],"voice":"上面清单里的名字"}],"drop":[{"name":"名字","why":"八个字以内"}]}"""
     }
+
+    /** 一群人共用的组名。它自己起的通称直接用；拿组员的名字当组名的，换一个不撞的。 */
+    private fun crowd(members: List<String>, used: Set<String>): String {
+        val deny = members.toHashSet()
+        return CROWD.firstOrNull { it !in deny && it !in used } ?: "众人"
+    }
+
+    /** 换组名时挑的通称，按这个顺序取第一个不撞的。 */
+    private val CROWD = listOf(
+        "众臣", "群臣", "众将", "武将", "内侍", "宫女", "门客", "侍卫",
+        "士兵", "百姓", "医者", "仆从", "少年", "众人",
+    )
 
     private fun one(s: String): String {
         val t = s.replace('\n', ' ').replace('\r', ' ').replace('|', ' ')
@@ -312,7 +333,7 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
 * 把回话拆成一份能用的结果。
 *
 * @param known      名单里真有谁。名单外的名字一律丢掉 —— 这是「不许编人」那道闸。
-* @param voiceNames 现在音色库里有哪些嗓子。挑嗓子那一路用它拦假名字。
+* @param voiceNames 现在音色库里有哪些音色。挑音色那一路用它拦假名字。
 * @return (结果, 一句话)。结果为 null 时那句话就是失败原因；不为 null 时那句话是「替它改了什么」。
 */
     fun parse(
@@ -328,6 +349,7 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
         val notes = ArrayList<String>(4)
         val dropped = HashMap<String, String>(32)
         val unknown = HashSet<String>(16)
+        var renamed = 0
 
         val dropArr = arrayOf("drop", "drops", "剔除", "noise", "noiseList")
             .firstNotNullOfOrNull { k -> root.get(k)?.takeIf { it.isJsonArray }?.asJsonArray }
@@ -363,7 +385,6 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
             if (name.isBlank()) return@forEach
             // 组名太长不像名字，截一下；它只会当标签用。
             if (name.length > 8) name = name.take(8)
-
             /* 组名本人算不算成员，看名单。 */
             val cand = ArrayList<String>(raw.size + 1)
             if (name in known) cand.add(name)
@@ -377,7 +398,13 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
             if (mine.isEmpty()) return@forEach
             if (mine.size != cand.distinct().size) fakeName++
 
-            var voice = str(o, "voice").ifBlank { str(o, "嗓子") }.trim()
+            /* 两个人以上共用的那副音色，组名是一群人的称呼，不是其中某一个人的名字。 */
+            if (mine.size > 1 && name in mine) {
+                name = crowd(mine, groups.map { it.name }.toSet())
+                renamed++
+            }
+
+            var voice = str(o, "voice").ifBlank { str(o, "音色") }.trim()
             var desc = ""
             if (design && (voice.isBlank() || voice == name)) {
                 /* 现成的清单里挑不出来、它自己开的那一副，才走 design 这条路。 */
@@ -421,8 +448,9 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
             unique.add(if (n == 0) g else g.copy(name = g.name + " " + (n + 1)))
         }
 
-        if (fakeVoice > 0) notes.add("$fakeVoice 组挑了不存在的嗓子，改成对白那副")
+        if (fakeVoice > 0) notes.add("$fakeVoice 组挑了不存在的音色，改成对白那副")
         if (fakeName > 0) notes.add("$fakeName 处重复的人归到了前一组")
+        if (renamed > 0) notes.add("$renamed 组本来用的是组里某一个人的名字，改成了一群人的称呼")
         if (unknown.isNotEmpty()) notes.add("丢掉了 ${unknown.size} 个名单外的名字")
 
         return Plan(
@@ -431,6 +459,47 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
             design = design,
             notes = notes,
         ) to notes.joinToString("；")
+    }
+
+    // ── 第三档：只判「哪些不是人名」 ──────────────────────────
+
+    /** 这一档的系统那一段。 */
+    const val SYSTEM_DROP = """你是一位校对。手上是一本小说里被当成「人名」抽出来的词；里面混着形容词、器物、半截短语、泛称。
+你的活是挑出根本不是人名的那些。只回 JSON，不回别的任何内容。"""
+
+    /** 这一档一开始那段话。 */
+    const val ASK_DROP = """你是一个有声书编导。我给你提供这么多人的名字，你从中剔除不是人名的角色。
+
+哪些不是人名：形容词、器物、官职、地名、泛称、半截短语。
+人名、外号、称号一律留着。拿不准的留着 —— 剔错了这个人就没声音了。
+只回被剔掉的那些，名单以外的词不要。"""
+
+    /** 这一档的问话。名单只有名字，一人一行。 */
+    fun dropPrompt(title: String, pool: List<CastName>, ask: String = ""): String = buildString {
+        append("书名：").append(title.ifBlank { "这本书" }).append('\n')
+        append("名字一共 ").append(pool.size).append(" 个，一行一个：\n")
+        append("---\n")
+        pool.forEach { p -> append(p.name.trim()).append('\n') }
+        append("---\n\n")
+        append(ask.ifBlank { ASK_DROP }).append('\n')
+        append("返回格式（这一段不许改）：\n")
+        append("""{"drop":[{"name":"词","why":"八个字以内"}]}""")
+    }
+
+    /** 读回这一档的回话。名单外的名字丢掉。 */
+    fun parseDrop(raw: String, known: Set<String>): List<Drop> {
+        val text = Chat.tidy(raw)
+        val root = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull() ?: return emptyList()
+        val arr = root.get("drop")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+        val out = ArrayList<Drop>(arr.size())
+        val seen = HashSet<String>(arr.size() * 2)
+        arr.forEach { el ->
+            val o = runCatching { el.asJsonObject }.getOrNull() ?: return@forEach
+            val n = str(o, "name").ifBlank { str(o, "名字") }.trim()
+            if (n.isBlank() || n !in known || !seen.add(n)) return@forEach
+            out += Drop(n, str(o, "why").ifBlank { str(o, "理由") }.trim().take(12))
+        }
+        return out
     }
 
     /** 音色名收尾：撞了加「 2」「 3」。名字是用户认得出的那个东西，不许被覆盖。 */
@@ -478,24 +547,67 @@ drop 只放「明显不是人名」的：形容词、器物、泛称、半截短
         val samples = cast.pool.associate { it.name to it.sample }
         val gone = plan.drop.map { it.name }.filter { it !in left }.toSet()
 
-        val roles = ArrayList<CastRole>(plan.groups.size)
+        /* 老表留着。这一趟只改它提到的那几组，没提到的一个都不动。 */
+        val roles = ArrayList<CastRole>(cast.roles.size + plan.groups.size)
+        cast.roles.forEach { if (it.name !in gone) roles += it }
         val pool = ArrayList<CastName>(cast.pool.size + 8)
         val seen = HashSet<String>(cast.pool.size * 2)
 
+        /*
+         * 用户已经并好的一组，模型拆成几个人各给一副时并回去：组的音色只有一个，
+         * 拆开来在表里会变成几条单人行，谁也念不上组那一副。
+         */
+        val home = HashMap<String, String>(16)
+        /* 组的显示名 → 组的键。发给模型的是显示名，落表要的是键。 */
+        val keyOf = HashMap<String, String>(16)
+        cast.roles.filter { it.isGroup }.forEach { r ->
+            val t = r.label.ifBlank { r.name }
+            r.members.forEach { m -> if (m !in home) home[m] = t }
+            keyOf[t] = r.name
+        }
+        val folded = ArrayList<Group>(plan.groups.size)
+        /* 落表用的组名 → 这一趟给它挑的音色。squad 的键是模型那边的组名，折回后对不上。 */
+        val got = HashMap<String, String>(16)
         plan.groups.forEach { g ->
-            val voice = squad.voiceName[g.name].orEmpty()
-            roles += CastRole(
-                name = g.name,
-                voice = voice,
-                alt = g.members.filter { it != g.name },
+            val names = g.members.mapNotNull { home[it] }.distinct()
+            val one = if (names.size == 1 && g.members.all { it in home }) keyOf[names[0]] ?: names[0] else null
+            val key = one ?: g.name
+            val sound = squad.voiceName[g.name].orEmpty()
+            if (got[key].orEmpty().isBlank()) got[key] = sound
+            val at = folded.indexOfFirst { it.name == key }
+            when {
+                one == null -> folded += g
+                at < 0 -> folded += g.copy(name = one)
+                else -> folded[at] = folded[at].copy(
+                    members = (folded[at].members + g.members).distinct(),
+                    voice = folded[at].voice.ifBlank { g.voice },
+                    desc = folded[at].desc.ifBlank { g.desc },
+                )
+            }
+        }
+
+        folded.forEach { g ->
+            val voice = got[g.name].orEmpty()
+            val at = roles.indexOfFirst { it.name == g.name }
+            /* 这一趟没给它配音色（造音色失败之类），沿用老表那一副。 */
+            val keep = if (voice.isBlank() && at >= 0) roles[at].voice else voice
+            /* 组名是用户起的，模型换了个叫法也别改；别名是认人用的，跟着留着。 */
+            val old = roles.getOrNull(at)
+            val role = CastRole(
+                name = old?.name ?: g.name,
+                voice = keep,
+                alt = old?.alt.orEmpty(),
+                members = if (g.members.size > 1) g.members else emptyList(),
+                label = old?.label.orEmpty(),
             )
+            if (at >= 0) roles[at] = role else roles += role
             g.members.forEach { n ->
                 if (n in gone || !seen.add(n)) return@forEach
                 pool += CastName(
                     name = n,
                     lines = lines[n] ?: 0,
-                    // 组员不单独占一行；组名本人更是（他自己就是那一组的名字）。
-                    on = false,
+                    // 组员自己也是一行，认人、看句数都按他自己算。
+                    on = true,
                     sample = samples[n].orEmpty(),
                 )
             }

@@ -6,7 +6,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** 材质种类。决定面板怎么画：GLASS 半透明叠加 + 亮边FROST 实色 + 噪点颗粒HUD   切角 + 描边 + 扫描线PAPER 。 */
+/** 材质种类，决定面板怎么画。玻璃 = 半透明叠一层加亮边；磨砂 = 实色加颗粒；科幻 = 切角描边加扫描线；纸墨 = 素面。 */
 enum class Mat { GLASS, FROST, HUD, PAPER }
 
 /** 一整套视觉皮肤。所有界面只读这里，任何地方不写死颜色。 */
@@ -55,7 +55,7 @@ data class Skin(
     /** 浮层底下的那层「压暗」。不用黑。 */
     val scrim: Color get() = ground.copy(alpha = if (dark) 0.80f else 0.74f)
 
-    /** 不透明底。凡是要遮住下层的构件（弹层、底栏、对话框、输入法面板）都必须用它。 */
+    /** 不透明底。盖住下层的构件用它。 */
     val surface: Color
         get() = when (mat) {
             Mat.GLASS -> if (dark) Color(0xFF12151C) else Color(0xFFF7F8FA)

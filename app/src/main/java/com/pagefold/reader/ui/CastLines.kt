@@ -56,7 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 一个人那张纸：上面是嗓子，下面是他这一辈子说过的话。 */
+/** 一个人那张纸：上面是他用的音色，下面是他在这本书里说过的话。 */
 @Composable
 internal fun PersonSheet2(
     name: String,
@@ -77,6 +77,14 @@ internal fun PersonSheet2(
     /** 删掉这个人。组里的人先拿出来再用这个 —— 单人纸只删一个。 */
     onDelete: () -> Unit,
     onClose: () -> Unit,
+    /** 纸的标题。空 = 用这个名字。组里的成员打开时写他自己的名字。 */
+    title: String? = null,
+    /** 删除那颗按钮写什么。 */
+    deleteText: String = "删除这个角色",
+    /** 确认那句问什么。空 = 按 [deleteText] 推。 */
+    confirmTitle: String = "",
+    /** 能不能在这儿换音色。组里的人不换 —— 他跟着这一组走。 */
+    canPick: Boolean = true,
 ) {
     val s = LocalSkin.current
 
@@ -93,6 +101,8 @@ internal fun PersonSheet2(
     var one by remember { mutableStateOf<Quote?>(null) }
     var read by remember { mutableStateOf(false) }
     var voiceOpen by remember(name) { mutableStateOf(false) }
+    /** 删除那颗按钮按下去了，等一句确认。 */
+    var sure by remember(name) { mutableStateOf(false) }
 
     fun key(q: Quote): Long = q.ch.toLong() * 100_000_000L + q.at
 
@@ -103,16 +113,16 @@ internal fun PersonSheet2(
 
     /* 用 LazyColumn，不用 Column。 */
     Paper(
-        title = name + if (members.isEmpty()) "" else "（这一组 ${members.size + 1} 人）",
+        title = title ?: (name + if (members.isEmpty()) "" else "（这一组 ${members.size} 人）"),
         onClose = onClose,
         maxFraction = 0.86f,
         heightFraction = 0.86f,
         scroll = false,
     ) {
         LazyColumn(Modifier.fillMaxSize()) {
-            /* ── 嗓子 ── */
+            /* ── 音色 ── */
             item(key = "voice") {
-                /* 嗓子这一行要够大，进来第一眼先看见它。 */
+                /* 这一行要够大，进来第一眼先看见它。 */
                 Row(
                     Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -121,41 +131,32 @@ internal fun PersonSheet2(
                         T("用的音色", size = 10, color = s.inkFaint)
                         Spacer(Modifier.height(3.dp))
                         T(
-                            voice.ifBlank { "对白那副" },
+                            com.pagefold.reader.voice.Catalog.shown(voice, app.box.custom())
+                                .ifBlank { "对白那副" },
                             size = 19,
                             color = if (voice.isBlank()) s.inkDim else s.flame,
                             maxLines = 1,
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Btn(
-                        if (voiceOpen) "收起" else "换音色",
-                        { voiceOpen = !voiceOpen },
-                        if (voiceOpen) BtnKind.GHOST else BtnKind.PRIMARY,
-                        Modifier.width(104.dp),
-                    )
+                    if (canPick) {
+                        Spacer(Modifier.width(10.dp))
+                        Btn(
+                            if (voiceOpen) "收起" else "换音色",
+                            { voiceOpen = !voiceOpen },
+                            if (voiceOpen) BtnKind.GHOST else BtnKind.PRIMARY,
+                            Modifier.width(104.dp),
+                        )
+                    }
                 }
                 if (voiceOpen) {
                     if (groups.isEmpty()) {
                         T("一副都没开。去定音里开一路声源，这里才有得挑。", size = 11, color = s.inkFaint)
                     } else {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        Row(Modifier.fillMaxWidth()) {
                             PickChip("跟对白那一副", voice.isBlank(), { onVoice("") }, Modifier.padding(end = 6.dp))
                         }
                         Spacer(Modifier.height(8.dp))
-                        groups.forEach { (g, list) ->
-                            T(g, size = 10, color = s.inkFaint)
-                            Spacer(Modifier.height(5.dp))
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                                list.forEach { v ->
-                                    PickChip(
-                                        v.name, voice == v.name, { onVoice(v.name) },
-                                        Modifier.padding(end = 6.dp),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                        }
+                        VoicePick(groups, picked = voice) { v -> onVoice(v.name) }
                         if (canStyle) {
                             Lab("调门")
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
@@ -171,10 +172,10 @@ internal fun PersonSheet2(
                         }
                     }
                 }
-                /* 删掉这个人。单人点进来也必须有这个出口。 */
+                /* 删掉这个人。单人点进来也有这个出口。 */
                 Spacer(Modifier.height(6.dp))
                 Btn(
-                    "删除这个角色", onDelete, BtnKind.DANGER,
+                    deleteText, { sure = true }, BtnKind.DANGER,
                     Modifier.fillMaxWidth().height(52.dp),
                 )
                 Spacer(Modifier.height(14.dp))
@@ -346,6 +347,19 @@ internal fun PersonSheet2(
             onClose = { one = null },
         )
     }
+
+    if (sure) ConfirmSheet(
+        title = confirmTitle.ifBlank { "删掉「$name」？" },
+        body = when {
+            confirmTitle.isNotBlank() -> "他自己占一行，句子都还在。"
+            all.isEmpty() -> "他名下没有句子，删了只是这个名字不算人。"
+            else -> "这 ${all.size} 句会回到「没认出」。"
+        },
+        ok = "删掉",
+        kind = BtnKind.DANGER,
+        onOk = { sure = false; onDelete() },
+        onClose = { sure = false },
+    )
 }
 
 /** 章名。目录没读出来时退回「第 N 章」，不编名字。算号走 [ChapterNo]。 */
@@ -372,7 +386,7 @@ private object ChapterNos {
 private var nosKey: List<Chapter>? = null
 private var nosVal: IntArray = IntArray(0)
 
-/** 「挑一个人」。名单 = 这本书里数出来的所有人（[rowsOf]），不是「已经配过嗓子的角色表」。 */
+/** 「挑一个人」。名单 = 这本书里数出来的所有人（[rowsOf]），不是「已经配过音色的角色表」。 */
 @Composable
 internal fun PickWho(
     title: String,
@@ -492,7 +506,7 @@ internal fun LedgerSheet(
         busy = false
     }
 
-    /* 台账翻章只读那一章。目录还没建过就是空的 —— 说清楚，别让人以为这一章没对白。 */
+    /* 台账翻章只读那一章。目录没建过就是空的。 */
     val hasIdx = remember(bookId) {
         bookId.isNotBlank() && runCatching { app.shelf.hasIndex(bookId) }.getOrDefault(false)
     }
@@ -602,7 +616,7 @@ internal fun LedgerSheet(
     }
 }
 
-/** 按这本书自己的配置摊一份 profile。台账只用来切对白归属，不取嗓子。 */
+/** 按这本书自己的配置摊一份 profile。台账只用来切对白归属，不取音色。 */
 private fun profOf(app: App, bookId: String): CastProfile {
     val bm = app.shelf.find(bookId)
     val st = app.field.now
@@ -617,7 +631,7 @@ private fun profOf(app: App, bookId: String): CastProfile {
         n.alt.forEach { if (it.isNotBlank() && it !in off) { known += it; canon[it] = n.name } }
     }
     cb.roles.forEach { r ->
-        if (r.name.isNotBlank() && r.name !in off) {
+        if (r.name.isNotBlank() && r.name !in off && r.name !in cb.labels()) {
             known += r.name
             r.alt.forEach { if (it.isNotBlank() && it !in off) { known += it; canon[it] = r.name } }
         }
@@ -643,7 +657,7 @@ private fun profOf(app: App, bookId: String): CastProfile {
     )
 }
 
-/** 句数照账回填到名单上。界面读的是名单里那一格，账变了不填就等于没变。 */
+/** 句数照账回填到名单上。界面读的是名单里那一格。 */
 internal fun App.syncCounts(bookId: String) {
     if (bookId.isBlank()) return
     runCatching {
@@ -667,6 +681,46 @@ internal fun App.evict(bookId: String, name: String, done: (Int) -> Unit = {}) {
         done(n)
     }
 }
+
+/** 加回来一个人：有存根就把句子原样挪回来，没有才整本重扫。 */
+internal fun App.revive(bookId: String, name: String, done: (Int) -> Unit = {}) =
+    revive(bookId, listOf(name), done)
+
+/**
+ * 加回来几个人：有存根的一个个原样放回，没有存根的那批走后头那一次整本重扫。
+ *
+ * @param done 挪回来、重扫出来的总句数
+ */
+internal fun App.revive(bookId: String, names: List<String>, done: (Int) -> Unit = {}) {
+    val todo = names.filter { it.isNotBlank() }.distinct()
+    if (bookId.isBlank() || todo.isEmpty()) { done(0); return }
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()).launch {
+        val n = withContext(Dispatchers.IO) {
+            var sum = 0
+            var miss = false
+            todo.forEach { nm ->
+                val got = runCatching {
+                    com.pagefold.reader.book.Lines.restore(this@revive, bookId, nm)
+                }.getOrDefault(0)
+                if (got > 0) sum += got else miss = true
+            }
+            if (miss) sum += rebuildNow(bookId)
+            sum
+        }
+        withContext(Dispatchers.IO) { syncCounts(bookId) }
+        done(n)
+    }
+}
+
+/** 整本重扫一遍。名单换了，账跟着换。 */
+private fun App.rebuildNow(bookId: String): Int = runCatching {
+    val bm = shelf.find(bookId) ?: return@runCatching 0
+    val raw = shelf.read(bookId).orEmpty()
+    if (raw.isBlank()) return@runCatching 0
+    val chs = com.pagefold.reader.book.Chapters.of(this, bm, raw)
+    val cb = RuleCodec.fromJson(bm.castJson.ifBlank { field.now.castJson })
+    com.pagefold.reader.book.Lines.build(this, bookId, raw, chs, cb)
+}.getOrDefault(0)
 
 /** 补一个人名下的句子。手写进来的名字句数是 0，那是还没数过。 */
 internal fun App.countsRead(bookId: String, name: String, done: (Int) -> Unit) {

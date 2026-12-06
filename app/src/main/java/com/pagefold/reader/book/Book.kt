@@ -83,7 +83,7 @@ class Shelf(ctx: Context) {
             parse(idx.readText())
         }.getOrDefault(emptyList())
 
-        /* 存档里没记着的书，从 `books/` 目录补回来。判据是「正文文件在、存档里没有这一条」—— 删书会把文件一起删掉，所以这不是误判。 */
+        /* 存档里没记着的书，从 `books/` 目录补回来：正文文件在、存档里没有这一条。 */
         val have = fromIdx.map { it.id }.toHashSet()
         val orphans = runCatching { rebuild().filter { it.id !in have } }.getOrDefault(emptyList())
         val list = if (orphans.isEmpty()) fromIdx else {
@@ -286,7 +286,7 @@ class Shelf(ctx: Context) {
         val target = list.firstOrNull { it.id == id }
         list.removeAll { it.id == id }
         save(list, allowEmpty = true)
-        /* 正文文件下面马上就删了，索引必须同一刻落盘，否则中途被杀就留一条指向空文件的记录。 */
+        /* 索引与正文删除同一刻落盘。 */
         flush()
         if (target != null) runCatching { File(target.path).delete() }
         /* 这本书的句库和章节目录跟着走，不然删了书还占十几 MB。 */
@@ -340,10 +340,11 @@ class Shelf(ctx: Context) {
         return list
     }
 
-    /** 切出来的章数跟架上记的不一样时回写一次。架上写「941 章」、书里只有 94 章，是因为切章判据变过、老账没刷新。 */    fun setChapters(id: String, n: Int): List<BookMeta> {
+    /** 切出来的章数跟架上记的不一样时回写一次。旧账记的是上一次切出来的数。 */
+    fun setChapters(id: String, n: Int): List<BookMeta> {
         val m = find(id) ?: return all()
         if (n <= 0 || m.chapters == n) return all()
-        /* 这次切出来全是自动分块，说明书里的标题一个都没认出来。别拿它盖掉真账。 */
+        /* 这次切出来全是自动分块，说明没认出标题，不盖掉已有的章数。 */
         val cut = Chapters.cached(ctx, id)
         if (cut != null && cut.isNotEmpty() && cut.all { it.auto }) return all()
         return update(m.copy(chapters = n))
@@ -415,7 +416,7 @@ class Shelf(ctx: Context) {
         return out.toString()
     }
 
-    /** 从文件里切出 [from, to) 这段 UTF-8 字节。切点必须落在字符边界上。 */
+    /** 从文件里切出 [from, to) 这段 UTF-8 字节。切点落在字符边界上。 */
     private fun slice(f: File, from: Long, to: Long): String {
         val n = (to - from).coerceIn(0L, 1L shl 26).toInt()
         if (n <= 0) return ""
@@ -484,7 +485,7 @@ class Shelf(ctx: Context) {
         return dst
     }
 
-    /** 整本正文。第一件事是把文件落成 UTF-8：导入时判对的编码，之前没传给这里。 */
+    /** 整本正文。先把文件落成 UTF-8，编码用收入时判对的那一份。 */
     fun read(id: String): String? {
         val meta = all().firstOrNull { it.id == id } ?: return null
         val f = File(meta.path)

@@ -105,7 +105,7 @@ class SysVoice(ctx: Context) {
     /**
      * 结局只收一次，按 utteranceId 分派。
      *
-     * 监听器是挂在实例上的，一次只挂得住一个 —— 每念一句换一次，另一路正在等的就永远等不到。
+      * 监听器挂在实例上，一次只挂得住一个。每念一句换一次。
      */
     private fun watch(t: TextToSpeech) {
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -157,7 +157,7 @@ class SysVoice(ctx: Context) {
         return out.map { it.key to it.value }
     }
 
-    /** 每台引擎各自能念的话音。一台要初始化、还要试念一句，所以最多同时开两路。 */
+    /** 每台引擎各自能念的话音。最多同时开两路。 */
     suspend fun sweep(engines: List<Pair<String, String>>): Swept = coroutineScope {
         val gate = Semaphore(2)
         val got = engines.map { (pkg, label) ->
@@ -179,7 +179,7 @@ class SysVoice(ctx: Context) {
     suspend fun usable(pkg: String): List<Voice> = withContext(Dispatchers.IO) {
         val all = voices(pkg)
         if (all.isEmpty()) return@withContext emptyList()
-        val tmp = File(appCtx.cacheDir, "tts-try-" + pkg.hashCode().toString(16) + ".wav")
+        val tmp = File(appCtx.filesDir, "tts-try-" + pkg.hashCode().toString(16) + ".wav")
         val ok = runCatching {
             file(PROBE, all.first().param, 100, 100, tmp, 9000)
             true
@@ -188,7 +188,7 @@ class SysVoice(ctx: Context) {
         if (ok) all else emptyList()
     }
 
-    /** 这一台引擎底下的全部话音。要初始化它，最多等 9 秒。 */
+    /** 这一台引擎底下的全部话音。初始化失败给空表。 */
     suspend fun voices(pkg: String): List<Voice> = withContext(Dispatchers.IO) {
         val engine = runCatching { obtain(pkg.ifBlank { null }) }.getOrNull()
             ?: return@withContext emptyList()
@@ -330,7 +330,7 @@ class SysVoice(ctx: Context) {
                         )
                     }
                     if (!out.exists() || out.length() < 1024) {
-                        throw IllegalStateException("引擎没吐出声音，多半是没装中文语音包")
+                        throw IllegalStateException("引擎没出声音。查它有没有装中文语音包")
                     }
                     out
                 } catch (e: kotlinx.coroutines.CancellationException) {

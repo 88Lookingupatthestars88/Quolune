@@ -38,7 +38,7 @@ object CloneApi {
     )
 
     /**
-* 这副嗓源能不能做克隆，需要用户另外填什么。
+* 这副声源能不能做克隆，需要用户另外填什么。
 *
 * @return null = 这家做不了；非 null 表示要不要那句参考文本
 */
@@ -54,7 +54,7 @@ object CloneApi {
     }
 
     /**
-* 。
+* 这一家复刻要什么。
 *
 * @param localOnly true = 样本只存本地，不往对面传（小米这条路）
 * @param needsText true = 还要用户填「录音里说的那句话」（硅基要）
@@ -64,7 +64,7 @@ object CloneApi {
     /**
 * 做一副音色。
 *
-* @param record  录音原文，硅基必须给，别的家不用
+* @param record 录音原文，硅基要给，别家不用
 * @param mime    录音的 MIME，判不出来的给空串
 */
     suspend fun make(
@@ -99,20 +99,20 @@ object CloneApi {
                 if (record.isBlank()) throw IOException("还要填一句：这段录音里说的是什么。")
                 // 上传口只认 CosyVoice2；用「克隆模型」那一格，不是朗读那一格。
                 val model = e.cloneOr().ifBlank { "FunAudioLLM/CosyVoice2-0.5B" }
-                val uri = uploadSilicon(base, key, model, name, record, bytes, mime)
+                val uri = uploadSilicon(ctx, base, key, model, name, record, bytes, mime)
                 Made(
                     param = uri, kind = "preset",
-                    note = "做好了。之后用朗读模型念，不再重传这段录音。",
+                    note = "做好了。之后用朗读模型念，不用再传录音。",
                 )
             }
 
             // ── MiniMax：先传文件，换 file_id，再换 voice_id ──
             proto == "minimax" || base.lowercase().contains("minimax") -> {
                 if (key.isBlank()) throw IOException("还没填钥匙")
-                val vid = cloneMiniMax(base, key, name, bytes, mime, e.cloneOr())
+                val vid = cloneMiniMax(ctx, base, key, name, bytes, mime, e.cloneOr())
                 Made(
                     param = vid, kind = "preset",
-                    note = "做好了。之后用朗读模型念，不再重传这段录音。",
+                    note = "做好了。之后用朗读模型念，不用再传录音。",
                 )
             }
 
@@ -122,8 +122,15 @@ object CloneApi {
         }
     }
 
+    /** 克隆要上传的录音先落到 files/tmp：multipart 只吃文件，不接内存里的字节。调用方在 finally 里删。 */
+    private fun sample(ctx: Context, ext: String): File {
+        val dir = File(ctx.filesDir, "tmp").apply { mkdirs() }
+        return File(dir, "clone-${System.nanoTime()}.$ext")
+    }
+
     /** 硅基流动：POST {base}/v1/uploads/audio/voice（multipart）回 {"uri":"speech:名字。 */
     private fun uploadSilicon(
+        ctx: Context,
         base: String,
         key: String,
         model: String,
@@ -139,7 +146,7 @@ object CloneApi {
             else -> "$root/v1/uploads/audio/voice"
         }
         val ext = AudioFormats.extOf(mime, null) ?: "mp3"
-        val tmp = File.createTempFile("clone_", ".$ext")
+        val tmp = sample(ctx, ext)
         try {
             tmp.writeBytes(bytes)
             val body = MultipartBody.Builder()
@@ -172,6 +179,7 @@ object CloneApi {
 
     /** MiniMax：两步。1. POST {base}/v1/files/upload  purpose=voice_clone  → fil。 */
     private fun cloneMiniMax(
+        ctx: Context,
         base: String,
         key: String,
         name: String,
@@ -181,7 +189,7 @@ object CloneApi {
     ): String {
         val root = base.trimEnd('/').let { if (it.endsWith("/v1")) it.removeSuffix("/v1") else it }
         val ext = AudioFormats.extOf(mime, null) ?: "mp3"
-        val tmp = File.createTempFile("clone_", ".$ext")
+        val tmp = sample(ctx, ext)
         try {
             tmp.writeBytes(bytes)
 
@@ -206,7 +214,7 @@ object CloneApi {
                 }.getOrNull() ?: throw IOException("上传录音没给出 file_id：${s.take(180)}")
             }
 
-            // 2. 复刻。voice_id 自己起，首字母必须是英文字母。
+            // 2. 复刻。voice_id 自己起，首字母是英文字母。
             val vid = "tl" + System.currentTimeMillis().toString(36)
             val payload = buildString {
                 append("{\"file_id\":").append(quote(fid))

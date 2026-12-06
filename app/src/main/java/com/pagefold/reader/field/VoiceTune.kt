@@ -42,7 +42,7 @@ data class Vt(
     val virgin: Boolean get() = this == Vt()
 }
 
-/** 音色调法仓。跟 [Tune] 一个思路：没调过的音色根本不进这张表，所以外面改了全局，它立刻跟着变。 */
+/** 音色调法仓。没调过的音色不进这张表，跟着全局走。 */
 class VoiceTune(ctx: Context) {
 
     private val f = File(ctx.filesDir, "voice-tune.json")
@@ -78,7 +78,7 @@ class VoiceTune(ctx: Context) {
     /** 这一副调成什么样。没调过就是原样。 */
     fun of(id: String): Vt = all()[id] ?: Vt()
 
-    /** 存一副。存回原样等于「没调过」—— 直接把这一行摘掉，让它重新跟着全局走。 */
+    /** 存一副。存回原样就把这一行摘掉。 */
     fun put(id: String, v: Vt) {
         val m = all()
         if (v.virgin) m.remove(id) else m[id] = v

@@ -54,7 +54,8 @@ internal fun Paper(
     /* 返回键先收这张纸。纸是叠上去的，退的是最上面这一层。 */
     BackHandler { onClose() }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    /* 键盘算在外面：纸的高度上限跟着可见区缩，输入框不会钻到键盘底下。 */
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
         val cap = maxHeight * maxFraction
         Box(
             Modifier.fillMaxSize().background(s.scrim)
@@ -68,14 +69,13 @@ internal fun Paper(
                     if (heightFraction != null) Modifier.fillMaxHeight(heightFraction)
                     else Modifier.heightIn(max = cap)
                 )
-                /* 纸和底下的遮罩必须不是一个颜色。 */
+                /* 纸和底下的遮罩不同色。 */
                 .background(s.surface, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                 .border(
                     1.dp, s.hair,
                     RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                 )
                 .pointerInput(Unit) { detectTapGestures { } }
-                .imePadding()
                 .navigationBarsPadding()
                 .then(
                     if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier

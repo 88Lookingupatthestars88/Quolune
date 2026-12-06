@@ -3,9 +3,9 @@ package com.pagefold.reader.book
 /** 每章在书里叫第几章。 */
 object ChapterNo {
 
-    /** 「第几章」里的那个数。数字、中文数字、全角数字都认。 */
+    /** 「第几章」里的那个数。数字、中文数字、全角数字都认。单位与 [ChapterHead] 一致。 */
     private val NO = Regex(
-        """第\s*([0-9０-９〇零一二三四五六七八九十百千两]{1,9})\s*[章回节篇]"""
+        """第\s*([0-9０-９〇零一二三四五六七八九十百千两]{1,9})\s*([章回节篇卷集部幕话])"""
     )
 
     /**
@@ -14,13 +14,21 @@ object ChapterNo {
 * @return 章号；标题里没有号（序、楔子、后记）返回 0。
 */
     fun parse(title: String): Int {
-        val all = NO.findAll(title).toList()
-        val m = all.lastOrNull() ?: return 0
-        val raw = m.groupValues[1]
+        val raw = numOf(title) ?: return 0
         val n = raw.map { if (it in '０'..'９') ('0' + (it - '０')) else it }
             .joinToString("").toIntOrNull() ?: cnNumber(raw)
         return if (n != null && n > 0) n else 0
     }
+
+    /** 这一章叫「第几章」还是「第几卷」。没有号时返回「章」。 */
+    fun unitOf(title: String): String {
+        val m = NO.findAll(title).lastOrNull() ?: return "章"
+        return m.groupValues[2].ifBlank { "章" }
+    }
+
+    /** 标题里那个号的原文，还没转成整数。 */
+    private fun numOf(title: String): String? =
+        NO.findAll(title).lastOrNull()?.groupValues?.get(1)
 
     /** 整本一份：每章的号，0 = 这一章没有号。 */
     fun of(chapters: List<Chapter>): IntArray {
@@ -43,7 +51,7 @@ object ChapterNo {
 * @param title 书里那一行标题。没号又没位置可兜时，直接写它（「序」「楔子」）。
 */
     fun label(no: Int, index: Int, title: String): String {
-        if (no > 0) return "第 $no 章"
+        if (no > 0) return "第 $no ${unitOf(title)}"
         val t = title.trim()
         if (t.isNotEmpty() && !ChapterHead.startsWithNo(t)) return t.take(14)
         return "第 ${index + 1} 章"

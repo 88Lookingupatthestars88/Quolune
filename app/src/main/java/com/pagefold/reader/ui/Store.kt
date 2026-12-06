@@ -66,33 +66,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 家底里的四本账。 */
-enum class StoreKind(val title: String, val note: String) {
-    AUDIO(
-        "念过的段落",
-        "勾选后可批量删除，删除后需重新获取。"
-    ),
+/** 家底里的那几本账。 */
+enum class StoreKind(val title: String) {
+    AUDIO("合成的段落"),
     /* 试听留下的，单列一本账。音色页「听一下」与复刻页「听听像不像」的产物进这里。 */
-    TRIAL(
-        "试听留下的",
-        "试听时生成的音频，不属于书中正文。删除后不影响正文。"
-    ),
-    COVER(
-        "换过的封面",
-        "删除后，封面恢复为按书名生成的默认样式。"
-    ),
-    BOOK(
-        "库里的书",
-        "删除后正文一并移除，书房中的对应条目同时清空。"
-    ),
-    VOICE(
-        "自配的嗓音",
-        "删除后，音色列表中不再列出该音色。"
-    ),
-    BG(
-        "换过的底子",
-        "删除后，该页面恢复为当前装帧自带的底色。"
-    ),
+    TRIAL("试听留下的"),
+    COVER("换过的封面"),
+    BOOK("库里的书"),
+    VOICE("自配的音色"),
+    BG("换过的底子"),
 }
 
 /** 清单上的一件。 */
@@ -145,7 +127,7 @@ fun StoreScreen(
         rows = rows.filterNot { it.id in ids }
 
         if (kind == StoreKind.AUDIO || kind == StoreKind.TRIAL) {
-            /* 念过的段落一次删完：账本只落一次，离开这一页也接着删。 */
+            /* 合成出来的音频一次删完：账本只落一次，离开这一页也接着删。 */
             doing = 0 to jobs.size
             app.work.launch {
                 /* 进度直接写 state：snapshot 允许跨线程写，这几个数只用来画一行字。 */
@@ -222,12 +204,6 @@ fun StoreScreen(
                     )
                 }
             }
-
-            Text(
-                kind.note,
-                Modifier.padding(horizontal = Sz.gutter, vertical = 8.dp),
-                fontSize = 12.sp, color = skin.inkFaint, lineHeight = 19.sp
-            )
 
             if (rows.isEmpty()) {
                 Empty(
@@ -388,14 +364,14 @@ private fun load(kind: StoreKind, app: App): List<Piece> = when (kind) {
         val want = kind == StoreKind.TRIAL
         app.synth.ledger().filter { it.trial == want }.map { e ->
             val bytes = app.synth.sizeOf(e.key, e.ext)
-            val file = File(app.synth.cacheDir, e.key + "." + e.ext)
+            val file = app.synth.fileOf(e.key, e.ext)
             Piece(
                 id = e.key,
-                title = e.text.ifBlank { "（空）" },
-                sub = listOf(e.voice, stamp(e.at), size(bytes))
+                title = e.text.ifBlank { if (e.pending) "合成的一段" else "（空）" },
+                sub = listOf(e.note, e.voice, stamp(e.at), size(bytes))
                     .filter { it.isNotBlank() }.joinToString(" · "),
                 bytes = bytes,
-                play = if (file.exists()) file.absolutePath else null,
+                play = file?.absolutePath,
             )
         }
     }
@@ -421,7 +397,7 @@ private fun load(kind: StoreKind, app: App): List<Piece> = when (kind) {
     }
 
     StoreKind.VOICE -> {
-        // 自己配的嗓子全在一个 voices.json 里。按各自那截 JSON 的长短把文件摊开，
+        // 自己配的音色全在一个 voices.json 里。按各自那截 JSON 的长短把文件摊开，
         // 加起来正好是文件大小。
         val list = app.box.custom()
         val f = File(app.filesDir, "voices.json")

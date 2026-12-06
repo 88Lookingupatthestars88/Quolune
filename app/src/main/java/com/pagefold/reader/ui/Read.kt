@@ -12,7 +12,9 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.animation.AnimatedContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -25,6 +27,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,8 +52,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,7 +59,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -82,27 +82,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
@@ -121,11 +130,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.pagefold.reader.kit.Glyph
 import com.pagefold.reader.App
 import com.pagefold.reader.book.BookMeta
@@ -155,6 +163,7 @@ import com.pagefold.reader.voice.Catalog
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -166,7 +175,7 @@ import kotlin.math.roundToInt
 
 // ───────────────────────── 书的骨架：章 → 段 → 块 ─────────────────────────
 
-/** 眼睛停在哪。翻页那一格把当前位置记这儿，退出这一页时再按它落盘一次 ——只靠「停留 500 毫秒」那一格的话，翻到一半就退出去，这次看到的地方就白看了。 */
+/** 眼睛停在哪。退出这一页时按它落盘。 */
 private class EyePos {
     var on = false
     var ch = 0
@@ -239,7 +248,7 @@ private class Atlas(
     }
 
     companion object {
-        /* 一块多大：一屏约七百字，取 700 字 / 5 段；必须比一屏矮，选字才能一路拖到底。 */
+        /* 一块多大：一屏约七百字，取 700 字 / 5 段，比一屏矮。 */
         private const val BLOCK_CHARS = 700
         private const val BLOCK_PARAS = 5
 
@@ -311,6 +320,94 @@ private class Atlas(
 
 private class Slot<T>(var v: T? = null)
 
+/**
+ * 一块正文在屏幕上的样子：它的字、排版结果、窗口位置、两头的全书偏移。
+ *
+ * 选区的底色和两个手柄全部由这一份算，父层只认这一处。
+ */
+/**
+ * 底色。选区与朗读高亮都由每一块自己画 —— 父层那张表里的坐标可能已经过期。
+ *
+ * @param dotId 起点落在哪一块，[dotLocal] 是块内下标；cap 同。
+ * @param order 块在屏上的先后。
+ * @param markLo 正在念的那一句的原文范围，尾不含；−1 = 不在念。
+ */
+private class Inks(
+    /** 起点：落在哪一块、块内第几个字。 */
+    val dotId: Long,
+    val dotLocal: Int,
+    val capId: Long,
+    val capLocal: Int,
+    /** 正在念的那一句，原文范围，尾不含。 */
+    val markLo: Int,
+    val markHi: Int,
+    val selColor: Color,
+    val hlColor: Color,
+) {
+    val on: Boolean get() = dotLocal >= 0 && capLocal >= 0
+    val marking: Boolean get() = markLo >= 0 && markHi > markLo
+
+    /** 两头哪一头在书里靠前。按块的先后比，块内下标只在同一块时才用得上。 */
+    val dotFirst: Boolean
+        get() = if (dotId == capId) dotLocal <= capLocal
+        else pieceOrder(dotId) <= pieceOrder(capId)
+
+    /** 起点那一头的块序。 */
+    val loOrd: Long get() = minOf(pieceOrder(dotId), pieceOrder(capId))
+
+    /** 终点那一头的块序。 */
+    val hiOrd: Long get() = maxOf(pieceOrder(dotId), pieceOrder(capId))
+}
+
+private class SelPiece(
+    /** 这一块的身份。翻页那一档是「哪一章的第几页」，滚动那一档是块号取负。 */
+    val id: Long,
+    val laid: Laid,
+    /** [laid] 里这一块的起点。 */
+    val from: Int,
+    /** 这一块盖住的全书范围，尾不含。 */
+    val bookFrom: Int,
+    val bookTo: Int,
+    lay0: TextLayoutResult,
+    box0: Rect,
+) {
+    /* 排版结果和位置都会变，做成状态：滚动时只重画，不重组整页。 */
+    var lay by mutableStateOf(lay0)
+    var box by mutableStateOf(box0)
+
+    /** 这一块画出来的字数。页尾换行被掐掉了，可能比 `to - from` 短。 */
+    val len: Int get() = lay.layoutInput.text.length
+
+    /** 块内第 [i] 个字对应全书哪个字。只有复制和「从这里读」用得到。 */
+    fun absOf(i: Int): Int = laid.abs(from + i.coerceIn(0, len))
+
+    /**
+     * 压着第 [i] 个字的手柄落在哪儿（窗口坐标）。[tail] = 取字框右沿。
+     * [at] 是这一块此刻的框：滚动那一档由 [boxNow] 现算，不沿用上次布局记下的。
+     * 零宽字符取不到字框时退回这一行，工具条要有个落点才画得出来。
+     */
+    fun handleAt(i: Int, tail: Boolean, at: Rect = box): Offset? {
+        if (len <= 0) return null
+        val k = i.coerceIn(0, len - 1)
+        val r = runCatching { lay.getBoundingBox(k) }.getOrNull()
+        if (r != null && r.right > r.left) {
+            return Offset(at.left + if (tail) r.right else r.left, at.top + r.bottom)
+        }
+        val line = runCatching { lay.getLineForOffset(k) }.getOrNull() ?: return null
+        val bot = runCatching { lay.getLineBottom(line) }.getOrNull() ?: return null
+        val left = runCatching { lay.getLineLeft(line) }.getOrNull() ?: 0f
+        val right = runCatching { lay.getLineRight(line) }.getOrNull() ?: left
+        return Offset(at.left + if (tail) right else left, at.top + bot)
+    }
+}
+
+
+/** 块在屏上的先后。翻页那一档按「章与页」，滚动那一档按块号。 */
+private fun pieceOrder(id: Long): Long = if (id < 0) -id else id
+
+private fun cellId(ch: Int, page: Int): Long =
+    (ch.toLong() shl 32) or (page.toLong() and 0xffffffffL)
+
 /** 一章排好的字。它是「长出来的」，不是一次排完的。 */
 private class Laid(
     private val a: Atlas,
@@ -321,9 +418,9 @@ private class Laid(
     /** 从第几段排到第几段（Atlas 的段索引）。默认整章。 */
     private val segFrom: Int = a.pStartOf(ch),
     private val segTo: Int = a.pEndOf(ch),
-    /** 块首要不要补一行章名。空 = 不补（整章那个已经在段里带上标题了）。 */
+    /** 块首补不补一行章名。空 = 不补。 */
     private val title0: String = "",
-    /** 「段间距」那一格：两段之间**多**空出来的高度，0 = 贴住。见 [gapSp]。 */
+    /** 「段间距」那一格：两段之间多空出来的高度，0 = 贴住。见 [gapSp]。 */
     private val paraGap: Int = 0,
 ) {
     private val sb = StringBuilder(1 shl 15)
@@ -354,12 +451,15 @@ private class Laid(
     var built = false
         private set
 
+    /** 章名那一段在原文里的起点。排版把它写成标题，正文那一段不排。 */
+    private var leadFrom = -1
+
     /** 这一章从第几个段到第几个段（滚动那一档用一小块）。 */
     init {
         var s0 = segFrom.coerceIn(0, a.pFrom.size)
         val e0 = segTo.coerceIn(s0, a.pFrom.size)
         var t = title0.trim()
-        /* 这一块前面要不要写章名。整章排版时 t 是空的，但章首那一行本来就常常是章名（正文第一段就是「第一章　河湾的雾」）。 */
+        /* 这一块前面写不写章名。整章排版时 t 是空的，章首那一行常就是章名。 */
         if (t.isEmpty() && s0 == a.pStartOf(ch) && s0 < e0) {
             t = a.chTitle.getOrElse(ch) { "" }.trim()
         }
@@ -371,7 +471,10 @@ private class Laid(
                     a.pFrom[s0].coerceIn(0, a.text.length),
                     a.pTo[s0].coerceIn(0, a.text.length)
                 ).trim()
-                if (ct == t || (ct.length in 8..60 && ct.endsWith(t))) s0++
+                if (ct == t || (ct.length in 8..60 && ct.endsWith(t))) {
+                    leadFrom = a.pFrom[s0]
+                    s0++
+                }
             }
         }
         k = s0
@@ -381,6 +484,9 @@ private class Laid(
 
     /** 排好的那串字现在有多长。 */
     val len: Int get() = sb.length
+
+    /** 整本书的原文。核对换算时用。 */
+    val atlasText: String get() = a.text
 
     /** 已经排到第几个段（相对块首）。 */
     val segDone: Int get() = k - segFrom
@@ -487,7 +593,8 @@ private class Laid(
     fun abs(r: Int): Int {
         if (ss.isEmpty()) return 0
         tagAt(r)?.let { return it }
-        if (r <= ss[0]) return sa[0]
+        /* 落在页首那一行章名上：它不排进正文，位置回到章名那一段的起点。 */
+        if (r < headLen) return if (leadFrom >= 0) leadFrom else sa[0]
         var lo = 0
         var hi = ss.size - 1
         while (lo < hi) {
@@ -545,10 +652,10 @@ private class Laid(
             var gi = gapFrom(s0)
             while (gi < gaps.size && gaps[gi] < s1) {
                 val g = gaps[gi] - s0
-                /* 样式必须连后面那个换行一起盖住。 */
+                /* 样式连后面那个换行一起盖。 */
                 val e = (g + 2).coerceAtMost(s1 - s0)
                 if (e > g) {
-                    /* 这个零宽字符自己必须极小。一行的高度先由这一行里最高的那个字定：给它 19sp 的字号，这一行最少也有一个字高（约 22sp）。 */
+                    /* 这个零宽字符自己极小：给它 19sp 的字号，这一行至少一个字高。 */
                     addStyle(SpanStyle(fontSize = 1.sp), g, e)
                     addStyle(gs, g, e)
                 }
@@ -599,37 +706,29 @@ private const val UNKNOWN = "没认出"
 /** 「读的时候标出谁在说话」那一遍最多算这么多字。一章五十万字时整章扫完要几十秒，眼前这几页早翻过去了。 */
 private const val MARK_CAP = 150_000
 
-/** 一上来先切几页。够铺满第一屏还多两页，点开不用等。 */
+/** 一上来先切几页。够铺满第一屏。 */
 private const val FIRST = 6
 
-/** 一次接着切几页。翻到倒数第二页就补，手感上看不出来。 */
-private const val MORE = 8
+/** 一帧最多切几页。再多这一帧就跟不上手指了。 */
+private const val PER_FRAME = 6
 
-/** 排一小块（滚动那一档专用）。 */
-private fun buildLaid(
-    a: Atlas,
-    from: Int,
-    to: Int,
-    title0: String,
-    style: TextStyle,
-): Laid {
-    val c = if (from < a.pFrom.size) a.pCh[from] else 0
-    val one = Laid(a, c, style, null, Color.Unspecified, from, to, title0)
-    one.growAll()
-    return one
-}
+/** 眼前这一页往后备多少页。往前是整章，落到最后一页得先知道一共几页。 */
+private const val AHEAD = 100
 
-/** 一页：排好的那串字里，从哪到哪，一共几行。 */
-private class Pg(val start: Int, val end: Int, val lines: Int = 0)
+/** 页表留几个章。 */
+private const val KEEP_CH = 18
 
-/** 一屏要画的东西：哪一章、排好的那一章、哪一页、第几页共几页。 */
-private data class View(
-    val ch: Int,
-    val laid: Laid,
-    val pg: Pg,
-    val pageNo: Int,
-    val pageAll: Int,
+/** 站在这几页以内就先把上一章整章切完：往回翻才不用等。 */
+private const val BACK_URGENT = 4
+
+/** 翻页那一档屏上的三格：前一页、这一页、后一页。 */
+private data class Trio(
+    val prev: Pair<Int, Int>?,
+    val at: Pair<Int, Int>,
+    val next: Pair<Int, Int>?,
 )
+
+private class Pg(val start: Int, val end: Int, val lines: Int = 0)
 
 /** 真正拿去画的那串字：掐掉页尾的换行。 */
 private fun pageBody(loom: Laid, from: Int, to: Int): AnnotatedString = loom.slice(from, to)
@@ -689,7 +788,7 @@ private fun splitInto(
                 return loom.len
             }
 
-            // 这一页能完整放下几行。行底超过 h 的都不要 —— 宁可少一行，不留半行。
+            // 这一页能完整放下几行。行底超过 h 的不算。
             var use = -1
             while (use + 1 < lay.lineCount && lay.getLineBottom(use + 1) <= h) use++
 
@@ -770,39 +869,69 @@ private class ChapterCache(
     var ver by mutableIntStateOf(0)
         private set
 
-    /** 名字签：按章取。为什么要按章：上下滚那一档，一屏上下跨着好几章。 */
+    /** 页表被丢过几次。页表和页码一起没了，读页的地方拿它当信号重新落位。 */
+    var resets by mutableIntStateOf(0)
+        private set
+
+    /**
+     * 页表被丢之前眼睛停在哪（全书偏移）。丢页表不动它，
+     * 重排之后拿它把页码找回来。
+     */
+    var eyeAbs: Int = -1
+
+    /** 名字签：按章取。上下滚那一档一屏跨几章。 */
     var marksOf: ((Int) -> java.util.SortedMap<Int, String>?)? = null
         private set
 
-    /** 设一次签子来源。[sig] 是这个闭包的「第几版」（算完一章、开关换了都会变）。 */
-    fun tags(sig: Int, f: ((Int) -> java.util.SortedMap<Int, String>?)?) {
+    /**
+     * 换一次签子来源。[sig] 是这个闭包的「第几版」（算完一章、开关换了都会变）。
+     *
+     * 逐章比对签表，只丢真变了的那一章。整本一起丢的话，眼前这一章的页表也没了，
+     * 页码会先被按到剩几页的地方，等补页追上才落回去。
+     *
+     * @param keepCh 眼睛停在哪一章。它被丢了就一次切回原页数
+     */
+    fun tags(sig: Int, f: ((Int) -> java.util.SortedMap<Int, String>?)?, keepCh: Int = -1) {
         if (tagSig == sig && markSet) return
         tagSig = sig
         markSet = true
         marksOf = f
-        dropAll()
+        /* 丢之前先记下眼前这一章有几页。 */
+        val want = if (keepCh >= 0) pgs[keepCh]?.size ?: 0 else 0
+        (pgs.keys + lays.keys).toList().forEach { k ->
+            val now = f?.invoke(k)
+            /* 同一份签表就是没变。算完一章，Marks 换一份新的。 */
+            if (tagRef[k] === now) return@forEach
+            tagRef[k] = now
+            dropOne(k)
+        }
+        if (want > 0 && keepCh !in done) grow(keepCh, want, Int.MAX_VALUE)
     }
+
+    /** 丢掉一章排好的东西。下次读到它时按现在的签子重排。 */
+    private fun dropOne(k: Int) {
+        lays.remove(k)
+        pgs.remove(k)
+        at.remove(k)
+        done.remove(k)
+        ver++
+        resets++
+    }
+
+    /** 每一章上一次用的是哪一份签表，用来认出「这一章变了」。 */
+    private val tagRef = HashMap<Int, java.util.SortedMap<Int, String>?>()
 
     private var tagSig = Int.MIN_VALUE
     private var markSet = false
-
-    /** 签子那份变了（重算完一章、或者开关换了）：排好的全丢，重排。 */
-    fun dropAll() {
-        lays.clear()
-        pgs.clear()
-        at.clear()
-        done.clear()
-        ver++
-    }
 
     var tagColor: Color = Color.Unspecified
 
     fun laid(ch: Int): Laid {
         lays[ch]?.let { return it }
         val m = marksOf?.invoke(ch)
-        /* 整章那块：**只建壳，不排**。翻到哪页长到哪页，见 [Laid.grow]。 */
+        /* 整章那块只建壳，不排。翻到哪页长到哪页，见 [Laid.grow]。 */
         val v = Laid(a, ch, style, m, tagColor, paraGap = paraGap)
-        if (lays.size > 12) {
+        if (lays.size > 18) {
             val first = lays.keys.firstOrNull()
             if (first != null && first != ch) lays.remove(first)
         }
@@ -810,79 +939,96 @@ private class ChapterCache(
         return v
     }
 
-    /** 现在能画的那几页。第一次读它的时候先切 [FIRST] 页。 */
+    /** 现在能画的那几页。第一次读它的时候先切一页。 */
     fun pages(ch: Int): List<Pg> {
         ver
         val got = pgs[ch]
         if (got != null && got.isNotEmpty()) return got
-        grow(ch, FIRST)
+        grow(ch, 1)
         return pgs[ch] ?: ArrayList<Pg>(1).apply { add(Pg(0, 0)) }
     }
 
-    /** 至少要有 [want] 页。翻到头了就叫它。 */
-    fun ensure(ch: Int, want: Int) {
+    /** 补到 [want] 页。一次最多切 [PER_FRAME] 页，返回这一趟切了几页。 */
+    fun ensure(ch: Int, want: Int): Int {
         ver
-        val got = pgs[ch]
-        if (got != null && got.size >= want) return
-        grow(ch, want)
+        if (ch in done) return 0
+        if ((pgs[ch]?.size ?: 0) >= want) return 0
+        return grow(ch, want)
     }
 
     /** 这一章切到章尾了没有。 */
     fun allPages(ch: Int): Boolean = ch in done
 
-    /** 把这一章切到章尾。只在「退到上一章最后一页」这种一次性动作里用。 */
-    fun ensureAll(ch: Int) {
-        val loom = laid(ch)
-        loom.growAll()
-        var guard = 0
-        while (ch !in done && guard++ < 4000) grow(ch, (pgs[ch]?.size ?: 0) + MORE)
-    }
+    /** 已切出来的第 [i] 页。不触发切页，只读。 */
+    fun pageAt(ch: Int, i: Int): Pg? = pgs[ch]?.getOrNull(i)
 
-    /** 这一章「排好的那串字」里某个位置落在第几页。 */
+    /** 这一章已经切出几页。不触发切页。 */
+    fun pageTotal(ch: Int): Int = pgs[ch]?.size ?: 0
+
+    /** 这一章「排好的那串字」里 [absInLaid] 落在第几页。只认已切出来的页。 */
     fun pageOf(ch: Int, absInLaid: Int): Int {
-        var guard = 0
-        while (ch !in done && guard++ < 80) {
-            val last = pgs[ch]?.lastOrNull()
-            /* 已经盖住这个位置了，不用再往后切。 */
-            if (last != null && last.end > absInLaid) break
-            grow(ch, (pgs[ch]?.size ?: 0) + MORE)
-        }
+        ver
+        pages(ch)
         val list = pgs[ch] ?: return 0
         var i = 0
         for (k in list.indices) if (list[k].start <= absInLaid) i = k else break
         return i.coerceIn(0, (list.size - 1).coerceAtLeast(0))
     }
 
-    private fun grow(ch: Int, want: Int) {
-        if (ch in done) return
+    /**
+     * 把这一章切到盖住 [absInLaid] 为止。
+     *
+     * @return 已经盖住了就 true；还得再切一轮就 false，下一帧接着调。
+     */
+    fun reach(ch: Int, absInLaid: Int): Boolean {
+        ver
+        pages(ch)
+        val list = pgs[ch] ?: return true
+        val last = list.lastOrNull() ?: return true
+        if (ch in done || last.end > absInLaid) return true
+        grow(ch, list.size + 1)
+        return false
+    }
+
+    /**
+     * 接着切页。一次最多 [cap] 页，剩下的下一帧再来。
+     *
+     * @param cap 这一趟的页数上限。重排眼前这一章时传大数，一次切满
+     */
+    private fun grow(ch: Int, want: Int, cap: Int = PER_FRAME): Int {
+        if (ch in done) return 0
         val loom = laid(ch)
         val list = pgs.getOrPut(ch) { ArrayList<Pg>(64) }
         var from = at[ch] ?: 0
-        var rounds = 0
-        /* 一帧里最多八轮、每轮 [MORE] 页；要得更多下一帧接着来，别把这一帧占满。 */
-        while (ch !in done && list.size < want && rounds++ < 8) {
-            from = splitInto(measurer, loom, style, w, h, list, from, MORE)
+        var n = 0
+        while (ch !in done && list.size < want && n < cap) {
+            from = splitInto(measurer, loom, style, w, h, list, from, 1)
             at[ch] = from
+            n++
             /* 全章排完、页也切到头了，才算这一章切完。 */
             if (loom.built && from >= loom.len) {
                 done += ch
                 if (list.isEmpty()) list.add(Pg(0, loom.len))
             }
-            /* 没切到章尾就继续下一轮 —— 每轮最多 [MORE] 页，有轮数上限兜着。 */
         }
-        if (pgs.size > 12) {
-            val first = pgs.keys.firstOrNull { it != ch }
-            if (first != null) {
-                pgs.remove(first); at.remove(first); done.remove(first); lays.remove(first)
-            }
+        if (n > 0) {
+            trim(ch)
+            ver++
         }
-        ver++
+        return n
     }
 
+    /** 页表只留这么多个章。再多就把最早进表的那个丢掉。 */
+    private fun trim(ch: Int) {
+        if (pgs.size <= KEEP_CH) return
+        val first = pgs.keys.firstOrNull { it != ch } ?: return
+        pgs.remove(first); at.remove(first); done.remove(first); lays.remove(first)
+    }
+
+    /** 替邻章铺第一屏。不替它切整章：邻章要是很长，翻过去不该等。 */
     fun warmOne(k: Int) {
         if (k in 0 until a.chStart.size) {
             laid(k)
-            /* 只替邻章铺第一屏，不替它切整章 —— 邻章要是五十万字，翻过去就卡死。 */
             ensure(k, FIRST)
         }
     }
@@ -925,15 +1071,26 @@ fun ReadScreen(
         else withContext(Dispatchers.Default) { Atlas.build(t, chapters) }
     }
 
-    var ch by remember(book.id) { mutableIntStateOf(0) }
+    /*
+     * 传进来的那份是书房那一刻的快照。按盘上记的再读一次：
+     * 退出再进来要落在真正停下的地方，而不是书房列表建起来那一刻的地方。
+     */
+    val meta0 = remember(book.id) { app.shelf.find(book.id) ?: book }
+    var ch by remember(book.id) { mutableIntStateOf(meta0.chapterIndex) }
     // 上次读到哪儿，存的是这一章里的第几个字。字偏移不能当页号用。
-    var restoreAt by remember(book.id) { mutableIntStateOf(book.charOffset) }
+    var restoreAt by remember(book.id) { mutableIntStateOf(meta0.charOffset) }
     /* 打开时的位置。存一份不动，restoreAt 会被翻页消费掉。 */
-    val startOffset = remember(book.id) { book.charOffset }
+    val startOffset = remember(book.id) { meta0.charOffset }
+    /*
+     * 这一回听到哪一句（章、章内第几个字）。按播放时接着它念，不存盘。
+     * 页面上没有它（翻走了）就从这一页第一个字起。
+     */
+    var lastHeard by remember(book.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     /* 眼睛停在哪儿。见 [EyePos]。 */
     val eye = remember(book.id) { EyePos() }
-    var wantPage by remember(book.id) { mutableIntStateOf(0) }
-    /* 从「没认出」跳过来时，那一句闪一下。负 = 不闪。绝对偏移。 */
+    /* 别处点了「跳到这一章的某个字」：章内偏移，−1 = 没有请求。 */
+    var wantAt by remember(book.id) { mutableIntStateOf(-1) }
+    /* 从「没认出」跳过来的那一句，绝对偏移。负 = 不闪。 */
     var flashFrom by remember(book.id) { mutableIntStateOf(-1) }
     var flashTo by remember(book.id) { mutableIntStateOf(-1) }
     /* 只有从「没认出」点过来才闪。一进书按存档落位那一下不该闪。 */
@@ -946,6 +1103,7 @@ fun ReadScreen(
     }
     var page by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(1) }
+
     /* 耳朵落在哪儿。播着的时候以 [BookPlayer.flow] 为准，停着的时候这一对说话。 */
     var earCh by remember(book.id) {
         mutableIntStateOf(
@@ -962,16 +1120,19 @@ fun ReadScreen(
     // 翻法切换时用来强制「重新落位」一次，见下面那个 LaunchedEffect。
     var modeTick by remember { mutableIntStateOf(0) }
 
-    // 等目录到位再按存档落位。
+    /*
+     * 等目录到位再落位。带 autoPlay 进来的是「继续听」：落在耳朵那一处。
+     * 不带的时候落在眼睛那一处（阅读位置）。
+     */
     LaunchedEffect(chapters.size) {
         if (chapters.isNotEmpty()) {
-            ch = book.chapterIndex.coerceIn(0, chapters.size - 1)
-            restoreAt = book.charOffset
-            wantPage = 0
+            val heard = autoPlay && earCh in 0 until chapters.size && earOff >= 0
+            ch = (if (heard) earCh else meta0.chapterIndex).coerceIn(0, chapters.size - 1)
+            restoreAt = if (heard) earOff else meta0.charOffset
         }
     }
 
-    /* 退出这一页时按眼睛停的地方落一次盘。翻到一半就退出去，这一回看到的地方不该白看。 */
+    /* 退出这一页时按眼睛停的地方落一次盘。 */
     DisposableEffect(book.id) {
         onDispose {
             if (eye.on) {
@@ -1003,40 +1164,60 @@ fun ReadScreen(
     // 这一回有没有按存档落好位。落好之前正文不画。
     var placed by remember(book.id) { mutableStateOf(false) }
     var settled by remember(book.id) { mutableStateOf(false) }
-    var anchor by remember { mutableIntStateOf(-1) }
-    /* 这个 anchor 是什么时候落的。久了的那个不算数，免得按播放跳回几屏之前。 */
-    var anchorAt by remember { mutableLongStateOf(0L) }
-    var selKey by remember { mutableIntStateOf(0) }
     var cacheRef by remember { mutableStateOf<ChapterCache?>(null) }
-    // 刚拖过进度条：这几秒不要跟着念的位置滚，不然手一松就被拽回去。
+    // 刚拖过进度条：这几秒不跟着念的位置滚。
     var quietUntil by remember { mutableLongStateOf(0L) }
     // 最近一次滑动结束的时刻。「滑一下顺手把控制条带出来」就是没有这一格的后果。
     var scrollAt by remember { mutableLongStateOf(0L) }
     // 收选区那一刻的时间戳。同一次抬手里别的点击不处理。
     var shutAt by remember { mutableLongStateOf(0L) }
-    /* 最近一次翻页的时刻。翻页的抬手不算「点了空白」，否则听书台会跟着弹出来。 */
+    /* 最近一次翻页的时刻。翻页的抬手不算点空白。 */
     var flipAt by remember { mutableLongStateOf(0L) }
+    /* 控制条顶边在窗口里的位置。收起时是 [Float.MAX_VALUE]，正文不用给它让位。 */
+    var deskTopWin by remember { mutableFloatStateOf(Float.MAX_VALUE) }
+    /*
+     * 从后台回来、翻法切换、手指松手：都要按耳朵重新对一次。
+     * 跟读那条循环只认「句子变了」，状态没变就永远不动，所以得有个数把它叫醒。
+     */
+    var alignTick by remember { mutableIntStateOf(0) }
 
-    /* 块号 → 这一块排好的字 + 它的排版结果。 */
-    val laidMap = remember { HashMap<Int, Pair<Laid, TextLayoutResult>>() }
+    /* 身份 → 这一块在屏幕上的样子。选区的底色和手柄全按它算。 */
+    val pieces = remember { androidx.compose.runtime.mutableStateMapOf<Long, SelPiece>() }
+    /* 正文的选区。放在 [putPiece] 前面：重排要按它决定收不收。 */
+    val sel = remember(book.id) { Sel { id, i -> pieces[id]?.absOf(i) ?: -1 } }
+    /* 块的位置或排版换过就加一，底色与手柄跟着重算。 */
+    fun putPiece(k: Long, p: SelPiece?) {
+        if (p == null) {
+            pieces.remove(k)
+            return
+        }
+        val old = pieces[k]
+        /*
+         * 换了排版或换了段落范围就整块换掉：块内下标记的是旧排版，留着就指到别的字上。
+         * 滚动时块被回收再画出来，内容一样的两份换掉不影响下标，所以不在这里收选区。
+         */
+        if (old == null || old.laid !== p.laid || old.from != p.from) {
+            pieces[k] = p
+        } else {
+            old.lay = p.lay
+            old.box = p.box
+        }
+    }
     // 我们自己发起的滚动，别当成用户手动划走。
     var autoScroll by remember { mutableStateOf(false) }
-    /* 刚按下的那一会儿。SelectionContainer 在选词落定的瞬间会发一次 bring-into-view，让「选中的那几个字」可见。 */
-    var pressedAt by remember { mutableLongStateOf(0L) }
-    /* 选词落定那一下，LazyColumn 会收到一次 bring-into-view。 */
-    var guardAt by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    /* 手指/选择手柄压在屏幕上下边缘时，持续往那个方向滚。 */
-    val barPush = remember { mutableFloatStateOf(0f) }
     var listTop by remember { mutableFloatStateOf(0f) }
     var userMoved by remember { mutableStateOf(false) }
 
     var castVer by remember { mutableIntStateOf(0) }
-    // 刚改过嗓子或调门。这一趟要按新嗓子重念，并且从正在念的那一句接上。
+    // 刚改过音色或调门。这一趟要按新音色重念，并且从正在念的那一句接上。
     var recue by remember { mutableStateOf(false) }
     var bookNow by remember { mutableStateOf(book) }
 
-    /** 这一本真正会用的嗓子、调门。界面上写的和念出来的必须是同一份。 */
-    val castNow = remember(bookNow.castJson, settings.castJson, settings.narratorVoice, settings.defaultVoice, settings.engines, castVer) {
+    /** 这一本真正会用的音色、调门。界面写的和念出来的是同一份。 */
+    val castNow = remember(
+        bookNow.castJson, settings.castJson, settings.narratorVoice, settings.defaultVoice,
+        settings.engines, settings.mimoKey, castVer,
+    ) {
         profileOf(app, bookNow, com.pagefold.reader.field.Tune.apply(settings, bookNow.tuneJson))
     }
 
@@ -1055,56 +1236,65 @@ fun ReadScreen(
         if (r in 50..300 && r != bookRate) bookRate = r
     }
 
-    /** 备货的实况。心里记着「要备到哪一回」，段数从播放器现取。 */
-    var prep by remember(book.id) { mutableStateOf<PrepNow?>(null) }
+    /** 备货在后台自己跑，界面只读它的实况。别的书在备时不当自己这一本。 */
+    val prepAll by com.pagefold.reader.play.Prep.flow.collectAsState()
+    val prep = prepAll.takeIf { it.book == book.id }
 
     val bar = remember { BookBar2() }
     val list = rememberLazyListState()
+    /* 选中一段。跟正文用同一把尺子（全书绝对偏移）。 */
 
-    /* 选区拖到屏幕上下边缘，就持续往那边滚。 */
-    LaunchedEffect(list, bar.state) {
-        while (isActive) {
-            if (bar.state != TextToolbarStatus.Shown) { barPush.floatValue = 0f; delay(60); continue }
-            val r = bar.rect
-            val h = list.layoutInfo.viewportSize.height.toFloat()
-            if (h <= 0f || r == Rect.Zero) { barPush.floatValue = 0f; delay(30); continue }
-            val band = h * 0.16f
-            val endY = r.bottom - listTop          // 选区末端在可视区里的位置
-            val startY = r.top - listTop
-            barPush.floatValue = when {
-                endY > h - band -> ((endY - (h - band)) / band).coerceIn(0f, 1f) * 20f
-                startY < band -> -((band - startY) / band).coerceIn(0f, 1f) * 20f
-                else -> 0f
-            }
-            delay(16)
-        }
-    }
+    /* 正文那一层在窗口里的起点。手柄按窗口坐标画。 */
+    var rootAt by remember { mutableStateOf(Offset.Zero) }
+    /* 阅读页的宽度。工具条按它夹在屏幕里。 */
+    var rootW by remember { mutableFloatStateOf(0f) }
+    /* 整个阅读页的高度。翻页那一档没有 LazyColumn，拖到边缘按它判。 */
+    var screenH by remember { mutableFloatStateOf(0f) }
+    /* 选中工具条自己占的那块，窗口坐标。点在它身上不算点空白。 */
+    var barRect by remember { mutableStateOf(Rect.Zero) }
+    /* 选区那层判「点了一下」用的：按下时刻、按下位置、走了多远。 */
+    var downAt by remember { mutableLongStateOf(0L) }
+    var downFrom by remember { mutableStateOf(Offset.Zero) }
+    var farMoved by remember { mutableFloatStateOf(0f) }
+    /* 手柄能按到多大一圈。 */
+    val handleSlop = with(LocalDensity.current) { 30.dp.toPx() }
+    /* 手柄拖到边缘时该怎么滚。翻页、滚动两档各接各的。 */
+    val edgeLatch = remember { Edge() }
+    /* 正在拖手柄。这时候不收选区。 */
+    var dragging by remember { mutableStateOf(false) }
+    val densityNow = LocalDensity.current
 
-    // 真正滚的那一步。
-    LaunchedEffect(list) {
-        while (isActive) {
-            val d = barPush.floatValue
-            if (d != 0f) {
-                val before = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
-                runCatching { list.scrollBy(d) }
-                if ((list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset) == before) delay(60)
-                else delay(16)
-            } else delay(40)
-        }
-    }
-
-    /* 什么才算「点了一下空白」。三条一起看，缺一条不算：手没在滑；刚滑完 260ms 内不算；没在收着选区。 */
+    /* 这一抬手算不算「点了一下」：手没在滑、刚滑完、刚翻页那两下不算。 */
     val canTap: () -> Boolean = {
         val now = System.currentTimeMillis()
         now - shutAt > 350 &&
             !list.isScrollInProgress &&
             now - scrollAt > 260 &&
-            now - flipAt > 320 &&
-            bar.state != TextToolbarStatus.Shown
+            now - flipAt > 320
+    }
+
+    /*
+     * 点一下正文：选区开着就收掉，没有选区才开合控制条。
+     * 只有这一条路会收选区 —— 拖手柄、拖页面、按名签都不碰它。
+     */
+    fun tapBlank() {
+        if (!canTap()) return
+        if (sel.on) {
+            shutAt = System.currentTimeMillis()
+            sel.clear()
+        } else {
+            desk = !desk
+        }
     }
 
     val ps by BookPlayer.flow.collectAsState()
-    val playing = ps.playing
+    /* 别的书在念的时候，这一页的「在念」不算数：按钮不该动到别人的声音。 */
+    val playing = ps.playing && BookPlayer.owns(book.id)
+    /* 通知栏改了念速：这一页的数字跟上。两处写的是同一份书架档案。 */
+    LaunchedEffect(ps.rate, ps.total) {
+        val r = ps.rate
+        if (r in 50..300 && r != bookRate && BookPlayer.holds(book.id)) bookRate = r
+    }
 
     /** 把「第几章、第几个字」落盘。滚动、翻页两条路共用这一处算法。 */
     fun saveAt(a: Atlas, c: Int, rel: Int) {
@@ -1122,21 +1312,6 @@ fun ReadScreen(
     /* 听到哪儿由 [Feed.onPos] 单独写进书架，不从这里取：这里记的是眼睛。 */
 
 
-    // 备货是「只合成不播」那一趟。播着别的书的时候，这一趟不算数。
-    val prepNow = remember(prep, ps.cachedOnly, ps.chapter, ps.index, ps.total, ps.book, ps.loading) {
-        val base = prep
-        if (base == null) null
-        else if (ps.cachedOnly && ps.book == bookNow.title) {
-            base.copy(
-                running = ps.loading,
-                ch = ps.chapter,
-                at = ps.index.coerceAtLeast(0),
-                all = ps.total.coerceAtLeast(0),
-            )
-        } else {
-            base.copy(running = false, at = 0, all = 0, note = "上次备完了")
-        }
-    }
     val rate = if (bookRate in 50..300) bookRate else settings.rate
 
     /* 正文版式一律取 effNow（定音为底，叠上这本书自己那几格），不取 settings。 */
@@ -1180,7 +1355,7 @@ fun ReadScreen(
     /* 滚动那一档当前看的是哪一章。算签的优先级按它来，先算眼前这一章。 */
     var seenCh by remember { mutableIntStateOf(0) }
     /* 眼前这一章最靠前，之后是滚动时看到的那一章，再往后才是上下邻居。
-* chapters 必须在 key 里：进书那一刻 full 先到、chapters 还空着，那一遍一章都算不了。 */
+* chapters 进 key：进书那一刻 full 先到、chapters 还空着。 */
     LaunchedEffect(ch, full, chapters, seenCh, markOn, castKey) {
         if (!markOn) return@LaunchedEffect
         val t = full ?: return@LaunchedEffect
@@ -1285,12 +1460,164 @@ fun ReadScreen(
             onPos = { c, off ->
                 earCh = c
                 earOff = off
+                lastHeard = c to off
                 app.shelf.hear(book.id, c, off)
             },
         )
     }
 
-    // 换了嗓子：还从这一句这儿念，只是换个人。
+    /** 松手。同一次抬手里的点击不算「点空白」。 */
+    fun longEnd() {
+        shutAt = System.currentTimeMillis()
+    }
+
+    /** 选中那一段的字。段首空白和空行收掉，一段一行。端点取全书位置，块被回收也取得出。 */
+    fun copySel() {
+        val a2 = atlas ?: return
+        if (!sel.on) return
+        val from0 = sel.loAbs.coerceIn(0, a2.text.length)
+        val to0 = sel.hiAbs.coerceIn(from0, a2.text.length)
+        val raw = a2.text.substring(from0, to0)
+        val text = raw.split('\n').joinToString("\n") { it.trim() }.trim()
+        val cm = app.getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("正文", text))
+    }
+
+    /**
+     * 手柄拖出这一屏时，一帧该走多少（像素）。手指还在屏内就是 0。
+     */
+    fun edgeAmount(p: Offset): Float {
+        /* 滚动那一档按列表视口；翻页那一档没有列表，按整页。 */
+        val vh = list.layoutInfo.viewportSize.height
+        val top = if (vh > 0) listTop else 0f
+        val bottom = if (vh > 0) top + vh else screenH
+        if (bottom - top <= 0) return 0f
+        /* 出去越远走得越快。 */
+        val ramp = (bottom - top).coerceAtLeast(1f)
+        val over = when {
+            p.y < top -> top - p.y
+            p.y > bottom -> p.y - bottom
+            else -> return 0f
+        }
+        val k = (over / ramp).coerceIn(0.3f, 1f)
+        return if (p.y < top) -22f * k else 22f * k
+    }
+
+    /**
+     * 窗口坐标落在哪一块的哪个字上：块身份、全书偏移。
+     * 三页并排时各自的框不重叠，按框认块就够。
+     */
+    /**
+     * 这一块此刻在窗口里的框。
+     *
+     * 滚动那一档按列表的当前位置现算：块自己的 `box` 是上一次布局回调记下的，
+     * 滚过之后就不作数了。翻页那一档不滚，用记下的那一份。
+     */
+    fun boxNow(id: Long): Rect? {
+        val p = pieces[id] ?: return null
+        if (id >= 0) return p.box
+        val bi = (-id - 1).toInt()
+        val vi = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == bi } ?: return null
+        /* 高度取列表这一项自己量的：块里重排过之后记下的那份就不作数了。 */
+        val top = listTop + vi.offset
+        return Rect(p.box.left, top, p.box.right, top + vi.size.toFloat())
+    }
+
+    /**
+     * 窗口坐标这一点是不是压在某一块的字上。空白处那一下靠它让路。
+     *
+     * 高度只认文字自己那一段：滚动那一档的列表项底下还带着段间距，
+     * 拿整项的高度算，块与块之间的空行会被当成字。
+     */
+    fun onText(p: Offset): Boolean = pieces.values.any { pc ->
+        val r = boxNow(pc.id) ?: return@any false
+        p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.top + pc.box.height
+    }
+
+    /* 上一帧那个滚动还没跑完：这一帧不再发，免得几次 scrollBy 互相顶。 */
+    val edgeBusy = remember { mutableStateOf(false) }
+
+    /*
+     * 手指落在哪一块的哪个字上。
+     *
+     * 滚动那一档全部在列表自己的坐标系里算：可视范围用 [LazyListLayoutInfo]
+     * 的 viewportStartOffset / viewportEndOffset，块的上下沿用 visibleItemsInfo.offset，
+     * 手指的 y 只减一次 [listTop]。两边同一套，不会因为内边距差出几行。
+     */
+    /*
+     * 手指落在哪一块的哪个字上。
+     *
+     * 滚动那一档全部在列表自己的坐标系里算：可视范围用 viewportStartOffset /
+     * viewportEndOffset，块的上下沿用 visibleItemsInfo.offset，手指的 y 只减一次 [listTop]。
+     * 两边同一套，不会因为内边距差出几行。
+     */
+    fun hitAt(p: Offset): Pair<Long, Int>? {
+        val li = list.layoutInfo
+        if (li.viewportSize.height > 0) {
+            val yIn = p.y - listTop
+            val vTop = li.viewportStartOffset.toFloat()
+            val vBot = li.viewportEndOffset.toFloat()
+            val y = yIn.coerceIn(vTop, (vBot - 1f).coerceAtLeast(vTop))
+            val vis = li.visibleItemsInfo
+            val vi = vis.firstOrNull { y >= it.offset && y < it.offset + it.size }
+                ?: vis.minByOrNull { kotlin.math.abs(it.offset - y) }
+            if (vi != null) {
+                val bid = -(vi.index + 1).toLong()
+                val piece = pieces[bid]
+                val at = boxNow(bid)
+                if (piece != null && at != null && piece.len > 0) {
+                    val local = Offset(
+                        (p.x.coerceIn(at.left, (at.right - 1f).coerceAtLeast(at.left)) - at.left),
+                        (y - at.top).coerceIn(0f, (at.height - 1f).coerceAtLeast(0f)),
+                    )
+                    val off = runCatching { piece.lay.getOffsetForPosition(local) }.getOrNull()
+                    if (off != null && off in 0 until piece.len) return piece.id to off
+                }
+            }
+        }
+        /* 翻页那一档：一屏只有一块正文，按框认就够。 */
+        val hit = pieces.values.firstOrNull { it.box.contains(p) } ?: return null
+        val local = Offset(p.x - hit.box.left, p.y - hit.box.top)
+        val off = runCatching { hit.lay.getOffsetForPosition(local) }.getOrNull() ?: return null
+        if (off < 0 || off >= hit.len) return null
+        return hit.id to off
+    }
+
+    /*
+     * 手柄越过屏幕上下沿：滚一小步，端点落到屏幕最上／最下一行。
+     * 手指还在可视范围里就什么都不做 —— 那时端点由 [hitAt] 一对一跟着手指。
+     * 上一帧那个滚动还没跑完就不再发，免得几次 scrollBy 互相顶、看着一卡一卡。
+     */
+    fun edgeStep(which: Int, p: Offset) {
+        val li = list.layoutInfo
+        if (li.viewportSize.height <= 0) return
+        val yIn = p.y - listTop
+        val vTop = li.viewportStartOffset.toFloat()
+        val vBot = li.viewportEndOffset.toFloat()
+        val up = yIn < vTop
+        val dn = yIn > vBot
+        if (!up && !dn) return
+        if (edgeBusy.value) return
+        edgeBusy.value = true
+        val step = with(densityNow) { 4.dp.toPx() }
+        scope.launch {
+            runCatching { list.scrollBy(if (up) -step else step) }
+            edgeBusy.value = false
+        }
+        val vis = li.visibleItemsInfo
+        val vi = (if (up) vis.firstOrNull() else vis.lastOrNull()) ?: return
+        val bid = -(vi.index + 1).toLong()
+        val piece = pieces[bid] ?: return
+        val at = boxNow(bid) ?: return
+        val yWin = if (up) at.top + 1f else at.bottom - 1f
+        val line = runCatching { piece.lay.getLineForVerticalPosition(yWin - at.top) }.getOrNull()
+            ?: return
+        val off = runCatching { piece.lay.getLineStart(line) }.getOrNull() ?: return
+        if (off !in 0 until piece.len) return
+        if (which == 0) sel.moveDot(bid, off) else sel.moveCap(bid, off)
+    }
+
+    // 换了音色：还从这一句这儿念，只是换个人。
     LaunchedEffect(recue, castVer) {
         if (!recue) return@LaunchedEffect
         recue = false
@@ -1303,10 +1630,13 @@ fun ReadScreen(
     }
 
     DisposableEffect(Unit) { onDispose { BookPlayer.onChapter = null } }
-    LaunchedEffect(bookNow.title) {
+    LaunchedEffect(book.id) {
         BookPlayer.onChapter = { c ->
-            // 念的是别人的书，别把我的回目也一起改。
-            if (BookPlayer.owns(book.id) && c != ch) { ch = c; wantPage = 0; page = 0 }
+            /*
+             * 只换章号，不动页码：页码由跟读那条按正在念的那一句算。
+             * 这里清 restoreAt / wantAt 会把画面打回章首，念完一章像从开头重来。
+             */
+            if (BookPlayer.owns(book.id) && c in chapters.indices) ch = c
         }
     }
 
@@ -1320,7 +1650,7 @@ fun ReadScreen(
 
     BackHandler {
         when {
-            bar.state == TextToolbarStatus.Shown -> { bar.hide(); selKey++ }
+            sel.on -> sel.clear()
             castOpen -> castOpen = false
             bookSet -> bookSet = false
             toc -> toc = false
@@ -1337,7 +1667,10 @@ fun ReadScreen(
         snapshotFlow { list.isScrollInProgress }.collect { moving ->
             scrollAt = System.currentTimeMillis()
             if (moving) {
-                if (!autoScroll) userMoved = true
+                if (!autoScroll) {
+                    userMoved = true
+                    /* 拖页面不收选区：只有点一下才收。跟读自己滚的那种也不算。 */
+                }
             } else if (userMoved) {
                 userMoved = false
                 quietUntil = System.currentTimeMillis() + 1800
@@ -1345,30 +1678,14 @@ fun ReadScreen(
         }
     }
 
-    // 按下后 500ms 内，位置被自动对齐推走了就拉回来。
-    // 只认这段短窗：之后再滚，是用户自己在拖手柄，不能拦。
-    LaunchedEffect(pressedAt) {
-        val g = guardAt ?: return@LaunchedEffect
-        if (pressedAt <= 0L) return@LaunchedEffect
-        val t0 = System.currentTimeMillis()
-        while (System.currentTimeMillis() - t0 < 500L) {
-            delay(16)
-            if (autoScroll) continue
-            val idx = list.firstVisibleItemIndex
-            val off = list.firstVisibleItemScrollOffset
-            if (idx != g.first || kotlin.math.abs(off - g.second) > 4) {
-                runCatching { list.scrollToItem(g.first, g.second) }
-                break
-            }
-        }
-    }
-
     // 换了书或重排了，索引与位置一概作废。
-    LaunchedEffect(atlas, bodyStyle) { laidMap.clear() }
+    LaunchedEffect(atlas, bodyStyle) { pieces.clear() }
 
-    // 换了一章，上一次点下的那个位置就不作数了。
-    // 不清的话，隔了几十章再按播放，会拿几十章前那个 anchor 去 chOfAbs —— 一下跳到那儿去。
-    LaunchedEffect(ch) { anchor = -1 }
+    /* 换翻法：块身份从「章与页」换成块号，两边对不上，表清掉，选区一起收。 */
+    LaunchedEffect(effNow.turn) {
+        pieces.clear()
+        sel.clear()
+    }
 
     /* 上下滚这一档的「跳到第几个字」。 */
     LaunchedEffect(ch, restoreAt, effNow.turn, atlas) {
@@ -1389,50 +1706,78 @@ fun ReadScreen(
     LaunchedEffect(atlas) {
         val a = atlas ?: return@LaunchedEffect
         if (effNow.turn != TurnMode.FLIP) {
-            val abs = a.chStart.getOrElse(book.chapterIndex) { 0 } + book.charOffset
+            val abs = a.chStart.getOrElse(meta0.chapterIndex) { 0 } + meta0.charOffset
             list.scrollToItem(a.blockOf(abs))
         }
         delay(50)
         settled = true
         delay(160)
         armed = true
-        /* 一进书就把当前位置写回存档一次：从目录跳章、只看一眼就退出，也要对上。 */
-        val c0 = book.chapterIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
-        runCatching { saveAt(a, c0, startOffset.coerceAtLeast(0)) }
     }
 
     /* 「接着听」那颗圆钮进来的：落在存档那一句，然后直接开口。 */
     var kicked by remember(book.id) { mutableStateOf(false) }
 
     /**
-     * 开讲的落点：第几章、章内第几个字、眼睛是不是还停在耳朵那一页。
-     * 落在同一页就接着听；翻到别处就从那一页的头一个字起。
+     * 眼睛停在哪儿：章节、章内第几个字。
+     * 翻页那一档按页码折算，滚动那一档取屏幕上的第一块。
      */
-    fun listenPoint(): Triple<Int, Int, Boolean> {
+    fun eyePoint(): Pair<Int, Int> {
         val a2 = atlas
         val cc = cacheRef
-        val head = if (a2 != null && cc != null) {
-            val pgs = cc.pages(ch)
-            val pg = pgs.getOrNull(page.coerceIn(0, (pgs.size - 1).coerceAtLeast(0)))
-            if (pg == null) startOffset.coerceAtLeast(0) else cc.laid(ch).relIn(pg.start)
-        } else startOffset.coerceAtLeast(0)
-        val live = BookPlayer.flow.value
-        val hCh: Int
-        val hOff: Int
-        if (live.book == bookNow.title && live.srcStart >= 0) {
-            hCh = live.chapter
-            hOff = live.srcStart
-        } else {
-            hCh = earCh
-            hOff = earOff
+        if (a2 == null || cc == null) return ch to startOffset.coerceAtLeast(0)
+        if (effNow.turn != TurnMode.FLIP) {
+            val abs = a2.bFrom.getOrNull(list.firstVisibleItemIndex)
+            if (abs != null) {
+                val c = a2.chOfAbs(abs)
+                if (c in chapters.indices) {
+                    return c to (abs - a2.chStart.getOrElse(c) { 0 }).coerceAtLeast(0)
+                }
+            }
+            return ch to startOffset.coerceAtLeast(0)
         }
-        if (hCh != ch || hOff < 0) return Triple(ch, head, false)
+        val pgs = cc.pages(ch)
+        val pg = pgs.getOrNull(page.coerceIn(0, (pgs.size - 1).coerceAtLeast(0)))
+            ?: return ch to startOffset.coerceAtLeast(0)
+        return ch to cc.laid(ch).relIn(pg.start)
+    }
+
+    /** 耳朵停在哪一句：这一场在这本书上就用它，不在就用存档那一对。 */
+    fun earPoint(): Pair<Int, Int> =
+        if (BookPlayer.owns(book.id) && BookPlayer.flow.value.srcStart >= 0) {
+            BookPlayer.flow.value.chapter to BookPlayer.flow.value.srcStart
+        } else earCh to earOff
+
+    /**
+     * 开讲的落点：第几章、章内第几个字、眼睛是不是还停在耳朵那一句上。
+     * 落在同一页（滚动档是同一屏）就接着听；翻到别处就从眼睛这一处起。
+     */
+    fun listenPoint(): Triple<Int, Int, Boolean> {
+        val (eyeCh, eyeAt) = eyePoint()
+        val (hCh, hOff) = earPoint()
+        if (hCh != eyeCh || hOff < 0) return Triple(eyeCh, eyeAt, false)
+        val a2 = atlas
+        val cc = cacheRef
         if (a2 == null || cc == null) return Triple(hCh, hOff, true)
-        val ld = cc.laid(ch)
-        val base = a2.chStart.getOrElse(ch) { 0 }
-        val same = cc.pageOf(ch, ld.rendered(base + hOff)) ==
-            cc.pageOf(ch, ld.rendered(base + head))
-        return if (same) Triple(hCh, hOff, true) else Triple(ch, head, false)
+        val base = a2.chStart.getOrElse(eyeCh) { 0 }
+        val same = if (effNow.turn == TurnMode.FLIP) {
+            val ld = cc.laid(eyeCh)
+            val absE = base + eyeAt
+            val absH = base + hOff
+            val chEnd = a2.chEnd.getOrElse(eyeCh) { base }
+            /* 越界时 rendered 夹回章首，比出来是假的。 */
+            if (absE !in base..chEnd || absH !in base..chEnd) false
+            else {
+                ld.grow((absH - base).coerceAtLeast(0) + 300)
+                cc.pageOf(eyeCh, ld.rendered(absH)) == cc.pageOf(eyeCh, ld.rendered(absE))
+            }
+        } else {
+            val vis = list.layoutInfo.visibleItemsInfo
+            val top = vis.firstOrNull()?.index ?: list.firstVisibleItemIndex
+            val bot = vis.lastOrNull()?.index ?: top
+            a2.blockOf(base + hOff) in top..bot
+        }
+        return if (same) Triple(hCh, hOff, true) else Triple(eyeCh, eyeAt, false)
     }
 
     /** 把画面挪到 abs 那一句上。翻页那一档换页，滚动那一档滚到那一块。 */
@@ -1440,8 +1785,10 @@ fun ReadScreen(
         if (c !in chapters.indices) return
         if (effNow.turn == TurnMode.FLIP) {
             val ld = cc.laid(c)
+            /* 这一章刚建出来还没排到这句：先排过去，rendered 才有真值。 */
+            ld.grow((abs - a2.chStart.getOrElse(c) { 0 }).coerceAtLeast(0) + 300)
             page = cc.pageOf(c, ld.rendered(abs)).coerceAtLeast(0)
-            wantPage = -1
+            wantAt = -1
         } else {
             autoScroll = true
             scope.launch {
@@ -1497,7 +1844,7 @@ fun ReadScreen(
             if (c != ch) {
                 ch = c
                 restoreAt = want.srcStart
-                wantPage = 0
+                wantAt = want.srcStart
             }
             followLine(a2, cc, c, a2.chStart.getOrElse(c) { 0 } + want.srcStart)
         }
@@ -1514,8 +1861,63 @@ fun ReadScreen(
         stepLocal(delta)
     }
 
-    /** 开口。眼睛还在耳朵那一页就续这一场，否则从这一页的头一个字起一场新的。 */
-    fun startListen() {
+    /**
+     * 开口。fromStore = 从收听位置起（书库那张卡进来只认这一处）；
+     * 否则看眼睛与耳朵在不在同一处：在就续这一场，不在就从眼睛这一处起。
+     */
+    /**
+     * 按中间那颗键开口。这一页里听到过哪一句就接着它，没有就从这一页第一个字起。
+     * 只看内存里那一条，不读存档 —— 重新进书不算「这一回听过」。
+     */
+    fun startFromHere() {
+        val a2 = atlas
+        val lh = lastHeard
+        if (a2 != null && lh != null && lh.first in chapters.indices && lh.second >= 0) {
+            val base = a2.chStart.getOrElse(lh.first) { 0 }
+            val abs = base + lh.second
+            val here = if (effNow.turn == TurnMode.FLIP) {
+                val cc = cacheRef
+                val pg = cc?.pageAt(ch, page)
+                if (cc != null && pg != null && lh.first == ch) {
+                    val c0 = a2.chStart.getOrElse(ch) { 0 }
+                    val s0 = c0 + cc.laid(ch).relIn(pg.start)
+                    val s1 = c0 + cc.laid(ch).relIn(pg.end)
+                    abs in s0 until (s1.coerceAtLeast(s0 + 1))
+                } else false
+            } else {
+                val bi = a2.blockOf(abs)
+                list.layoutInfo.visibleItemsInfo.any { it.index == bi }
+            }
+            if (here) {
+                scope.launch {
+                    feed.rate = rate
+                    beginAt(app, feed, lh.first, lh.second, effNow, bookNow.tuneJson)
+                }
+                return
+            }
+        }
+        val (c0, r0) = eyePoint()
+        scope.launch {
+            feed.rate = rate
+            beginAt(app, feed, c0, r0, effNow, bookNow.tuneJson)
+        }
+    }
+
+    fun startListen(fromStore: Boolean = false) {
+        if (fromStore) {
+            if (BookPlayer.holds(book.id)) {
+                BookPlayer.holder?.resumeNow()
+                return
+            }
+            val (c1, r1) = earPoint().let { (c, o) ->
+                if (c in chapters.indices && o >= 0) c to o else ch to startOffset.coerceAtLeast(0)
+            }
+            scope.launch {
+                feed.rate = rate
+                beginAt(app, feed, c1, r1, effNow, bookNow.tuneJson)
+            }
+            return
+        }
         val (c0, r0, same) = listenPoint()
         if (same && BookPlayer.holds(book.id)) {
             BookPlayer.holder?.resumeNow()
@@ -1533,26 +1935,33 @@ fun ReadScreen(
         if (atlas == null) return@LaunchedEffect
         /* 这一格不能进 key：一改就从外面把这一场取消掉，念到一半被掐。 */
         kicked = true
-        startListen()
+        startListen(fromStore = true)
     }
 
-    /* 不听了之后翻页：耳朵跟到这一页开头。没翻页不动。 */
-    var landAt by remember(book.id) { mutableStateOf(0 to 0) }
-    LaunchedEffect(ps.total, ch, page, atlas, placed) {
-        if (!armed || !placed) return@LaunchedEffect
-        /* 还有这一场：暂停也好、在念也好，听的位置都不跟着眼睛走。 */
-        if (ps.total > 0) { landAt = ch to page; return@LaunchedEffect }
-        val a2 = atlas ?: return@LaunchedEffect
-        val cc = cacheRef ?: return@LaunchedEffect
-        if (landAt == (ch to page)) return@LaunchedEffect
-        landAt = ch to page
-        val pgs = cc.pages(ch)
-        val pg = pgs.getOrNull(page.coerceIn(0, (pgs.size - 1).coerceAtLeast(0))) ?: return@LaunchedEffect
-        val head = cc.laid(ch).relIn(pg.start)
-        earCh = ch
-        earOff = head
-        app.shelf.hear(book.id, ch, head)
-        BookPlayer.forgetSeat()
+    var landAt by remember(book.id) { mutableStateOf(-1 to -1) }
+
+    /** 耳朵落回眼睛这一处。只在没有这一场的时候落；收听位置不归眼睛写。 */
+    fun landHere() {
+        if (!armed || !placed) return
+        /* 从书库进来那一次，耳朵的位置还没交给播放器，这一步跳过。 */
+        if (autoPlay && !kicked) return
+        if (ps.total > 0) return
+        val (c, off) = eyePoint()
+        if (c !in chapters.indices || off < 0) return
+        if (landAt == (c to off)) return
+        landAt = c to off
+        earCh = c
+        earOff = off
+    }
+
+    LaunchedEffect(ps.total, ch, page, atlas, placed) { landHere() }
+    /* 滚动那一档没有页码，跟着屏幕上第一块走。 */
+    LaunchedEffect(atlas, armed, effNow.turn) {
+        if (!armed || effNow.turn == TurnMode.FLIP) return@LaunchedEffect
+        snapshotFlow { list.firstVisibleItemIndex }.collect {
+            delay(400)
+            landHere()
+        }
     }
 
     /* 换翻法：左右翻 ↔ 上下滚。 */
@@ -1568,7 +1977,7 @@ fun ReadScreen(
             val c = at.chOfAbs(abs)
             ch = c
             restoreAt = (abs - at.chStart.getOrElse(c) { 0 }).coerceAtLeast(0)
-            wantPage = 0
+            wantAt = -1
             modeTick++
         } else {
             // 从翻页切回滚动：按「当前页的头一个字」放
@@ -1600,7 +2009,7 @@ fun ReadScreen(
 
     // 这一段是不是「我这本书在念」。念的是别人的书，就别在自己身上画高亮 ——
     // 不然会出现「高亮在这一段，声音还是上一本」。
-    val mine = ps.book.isNotEmpty() && ps.book == bookNow.title
+    val mine = BookPlayer.owns(book.id)
     val hlFrom by remember(ps.srcStart, ps.chapter, ps.total, atlas, mine) {
         derivedStateOf {
             val a = atlas
@@ -1620,14 +2029,58 @@ fun ReadScreen(
     val markFrom = if (flashFrom >= 0) flashFrom else hlFrom
     val markTo = if (flashFrom >= 0) flashTo else hlTo
 
+    /* 每一块自己铺底色用的一份。选区开着时只有选区那一份，念着的时候才是朗读那一份。 */
+    val inksNow = remember(
+        sel.dotId, sel.dotLocal, sel.capId, sel.capLocal, sel.on,
+        markFrom, markTo, s.flame,
+    ) {
+        Inks(
+            dotId = sel.dotId, dotLocal = if (sel.on) sel.dotLocal else -1,
+            capId = sel.capId, capLocal = if (sel.on) sel.capLocal else -1,
+            markLo = markFrom, markHi = markTo,
+            selColor = s.flame.copy(alpha = 0.22f),
+            hlColor = s.flame.copy(alpha = 0.18f),
+        )
+    }
+
     /* 铺不铺这一层纸色。阅读这一页挑了图的时候，图是 Root 那层 BgLayer 画的，在这一层下面。 */
     val hasOwnBg = remember(settings.bgJson, settings.shelfBg) {
         com.pagefold.reader.field.BgSpec.decode(settings.bg("reader")) != null
     }
     Box(
-        Modifier.fillMaxSize().then(
-            if (hasOwnBg) Modifier else Modifier.background(s.ground)
-        )
+        Modifier.fillMaxSize()
+            .onGloballyPositioned {
+                rootAt = it.positionInWindow()
+                screenH = it.size.height.toFloat()
+                rootW = it.size.width.toFloat()
+            }
+            .then(if (hasOwnBg) Modifier else Modifier.background(s.ground))
+            /*
+             * 正文盖不到的地方也要能点：章末、页脚、块与块之间的空行。
+             * 只旁观，不消费事件；那一下落在字上、落在工具条上、已经被别人接走的，都不归这里管。
+             */
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var far = 0f
+                    var eaten = false
+                    var released = false
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (ch.isConsumed) eaten = true
+                        val away = (ch.position - down.position).getDistance()
+                        if (away > far) far = away
+                        if (!ch.pressed) { released = true; break }
+                    }
+                    val wp = down.position + rootAt
+                    /* 控制条开着的时候，只有落在它上面那些区域才收：点它自己身上不该把它关掉。 */
+                    val aboveDesk = !desk || wp.y < deskTopWin
+                    if (released && !eaten && far < viewConfiguration.touchSlop &&
+                        !onText(wp) && !barRect.contains(wp) && (sel.on || aboveDesk)
+                    ) tapBlank()
+                }
+            }
     ) {
         CompositionLocalProvider(LocalTextToolbar provides bar) {
             BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -1656,25 +2109,20 @@ fun ReadScreen(
                     c.tags(
                         sig = if (markOn) markTick + 1 else 0,
                         f = if (markOn) ({ k: Int -> tagOf(k) }) else null,
+                        keepCh = ch,
                     )
                     if (c.tagColor != s.flame) c.tagColor = s.flame.copy(alpha = 0.85f)
                 }
                 // 底下的控制条也要按页走，所以把这份排好的页露出去。
                 LaunchedEffect(cache) { cacheRef = cache }
-                /* 铺纸：先眼前这一屏，再往后一页一页备。 */
+                /* 铺纸：眼前这一屏先出来，再铺邻章的第一屏。一帧切一点，手指不等它。 */
                 LaunchedEffect(cache, ch, chapters.size) {
-                    cache?.warmOne(ch)
+                    val c = cache ?: return@LaunchedEffect
+                    c.warmOne(ch)
                     withFrameNanos { }
-                    cache?.warmOne(ch + 1)
+                    if (ch > 0) c.warmOne(ch - 1)
                     withFrameNanos { }
-                    cache?.warmOne(ch - 1)
-                }
-                /* 当前章往后多备几页（不占这一帧）。这一条才是「进书就有缓存」。 */
-                LaunchedEffect(cache, ch) {
-                    withFrameNanos { }
-                    cache?.ensure(ch, 12)
-                    withFrameNanos { }
-                    cache?.ensure(ch, 24)
+                    if (ch + 1 < chapters.size) c.warmOne(ch + 1)
                 }
 
                 if (effNow.turn == TurnMode.FLIP) {
@@ -1683,223 +2131,410 @@ fun ReadScreen(
                             T("正在铺纸…", size = 12, color = s.inkFaint)
                         }
                     } else {
-                        val pagesNow = cache.pages(ch)
-                        val laidNow = cache.laid(ch)
-                        val last = (pagesNow.size - 1).coerceAtLeast(0)
-                        val pi = page.coerceIn(0, last)
-
-                        /* 眼睛停在第几页，就记哪儿。 */
-                        LaunchedEffect(ch, pi, pagesNow.size, armed) {
-                            if (!armed) return@LaunchedEffect
-                            if (restoreAt >= 0) return@LaunchedEffect
-                            val pg = cache.pages(ch).getOrNull(pi) ?: return@LaunchedEffect
-                            /* 章内偏移：存档、播放器、切句用的是同一个单位。 */
-                            val rel0 = cache.laid(ch).relIn(pg.start)
-                            val base = a.chStart.getOrElse(ch) { 0 }
-                            /* 记一份给「退出这一页」用：那一格读不到 Compose 的当前值。 */
-                            eye.on = true
-                            eye.ch = ch
-                            eye.rel = rel0
-                            eye.len = a.text.length.coerceAtLeast(1)
-                            eye.progress = ((base + rel0).coerceIn(0, a.text.length)).toFloat() / eye.len
-                            eye.no = chNos.getOrElse(ch) { 0 }
-                            eye.name = chapters.getOrNull(ch)?.title?.trim().orEmpty()
-                            delay(500)
-                            withContext(Dispatchers.IO) { saveAt(a, ch, rel0) }
+                        /*
+                         * 三页并排：前一页、这一页、后一页。手指拖多少整条挪多少，
+                         * 松手按「拖过一小段」或「甩得够快」换页，其余弹回。
+                         */
+                        val pw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                        val pass = pw * 0.16f
+                        val fling = with(density) { 150.dp.toPx() }
+                        val titleOf: (Int) -> String = { c ->
+                            chapters.getOrNull(c)?.title?.trim().takeUnless { it.isNullOrEmpty() }
+                                ?: book.title
                         }
 
-                        LaunchedEffect(pagesNow.size) { pageCount = pagesNow.size.coerceAtLeast(1) }
-
-                        /* 快翻到底了就把后面几页切出来。 */
-                        LaunchedEffect(ch, page, pagesNow.size) {
-                            cache.ensure(ch, page + 3)
-                        }
-                        // 第一次落位：把「第几个字」翻成「第几页」。只做一次。
-                        LaunchedEffect(ch, pagesNow.size, modeTick) {
-                            val at = restoreAt
-                            if (at < 0) return@LaunchedEffect
-                            val abs = a.chStart.getOrElse(ch) { 0 } + at
-                            /* 落到哪一页由排版位置说了算，且接着往下切。 */
-                            val i = cache.pageOf(ch, laidNow.rendered(abs))
-                            restoreAt = -1
-                            /* 从「没认出」跳进来：那一页翻过去之后，这一句亮一下。 */
-                            if (jumpFlash) {
-                                jumpFlash = false
-                                flashFrom = abs
-                                flashTo = abs + 80
+                        /* 前一页：本章上一页；到章首取上一章最后一页，那一章没切完就先不给。 */
+                        fun prevOf(c: Int, p: Int): Pair<Int, Int>? {
+                            if (p > 0) return c to (p - 1)
+                            for (k in c - 1 downTo 0) {
+                                if (!cache.allPages(k)) return null
+                                val n = cache.pageTotal(k)
+                                if (n > 0) return k to (n - 1)
                             }
-                            page = i
-                            // 已经按存档落好位，就别让下面那一格再用 0 把它顶回去。
-                            wantPage = -1
+                            return null
+                        }
+
+                        /* 后一页：本章下一页；切到章尾才接下一章第一页。 */
+                        fun nextOf(c: Int, p: Int): Pair<Int, Int>? {
+                            if (p + 1 < cache.pageTotal(c)) return c to (p + 1)
+                            if (!cache.allPages(c)) return null
+                            for (k in c + 1 until chapters.size) {
+                                if (cache.pageTotal(k) > 0) return k to 0
+                            }
+                            return null
+                        }
+
+                        /*
+                         * 屏上这三格的内容。页表多切出一页就重算一遍；
+                         * 三个值没变就不通知，别处的组合与副作用不受影响。
+                         */
+                        val trio by remember(cache) {
+                            derivedStateOf {
+                                @Suppress("UNUSED_VARIABLE") val v = cache.ver
+                                Trio(prevOf(ch, page), ch to page, nextOf(ch, page))
+                            }
+                        }
+
+                        var drag by remember(cache) { mutableFloatStateOf(0f) }
+                        var settling by remember(cache) { mutableStateOf(false) }
+
+                        /*
+                         * 收位移。收完把三格内容与位移在同一份快照里提交：
+                         * 早一帧换内容会露出新页跑到旧位置，晚一帧会露出旧页。
+                         */
+                        suspend fun glide(to: Float, target: Pair<Int, Int>?) {
+                            settling = true
+                            val from = drag
+                            val dist = kotlin.math.abs(to - from)
+                            if (dist < 1f) {
+                                Snapshot.withMutableSnapshot {
+                                    if (target != null) { ch = target.first; page = target.second }
+                                    drag = 0f
+                                }
+                                settling = false
+                                return
+                            }
+                            val ms = 90f + dist / pw * 170f
+                            var t0 = 0L
+                            withFrameNanos { t0 = it }
+                            while (true) {
+                                var now = 0L
+                                withFrameNanos { now = it }
+                                val k = ((now - t0) / 1_000_000f / ms).coerceIn(0f, 1f)
+                                drag = from + (to - from) * (1f - (1f - k) * (1f - k))
+                                if (k >= 1f) break
+                            }
+                            Snapshot.withMutableSnapshot {
+                                if (target != null) { ch = target.first; page = target.second }
+                                drag = 0f
+                            }
+                            settling = false
+                        }
+
+                        /* 翻一页：正数往后。没有相邻页就原地弹回。选区开着也翻，端点按书里的位置留着。 */
+                        val turn: (Int) -> Unit = { d ->
+                            if (!settling) {
+                                flipAt = System.currentTimeMillis()
+                                val t = if (d > 0) nextOf(ch, page) else prevOf(ch, page)
+                                scope.launch { glide(if (t == null) 0f else -d * pw, t) }
+                            }
+                        }
+
+                        /*
+                         * 念到哪就落到哪一页。相邻页走跟手那套滑动，方向按目标在左还是在右；
+                         * 隔了两页以上直接落过去 —— 屏上只铺前后各一页，滑动会露出空白。
+                         */
+                        LaunchedEffect(cache, a, book.id, alignTick) {
+                            var last = -1 to -1
+                            /*
+                             * 用 collect：每来一句都试一次。挡着的时候（手在拖、面板开着）
+                             * 不记「已经对齐」，等手松了下一句还来。
+                             */
+                            BookPlayer.flow.collect { st ->
+                                if (!st.playing || st.srcStart < 0) return@collect
+                                if (!BookPlayer.owns(book.id)) return@collect
+                                val at0 = st.chapter to st.srcStart
+                                if (at0 == last) return@collect
+                                /* 手指正拉着这一页：等它落定再说，别从半路接管。 */
+                                if (sel.on || settling || dragging) return@collect
+                                if (kotlin.math.abs(drag) > 1f) return@collect
+                                if (st.chapter !in chapters.indices) return@collect
+                                last = at0
+                                val c2 = st.chapter
+                                val base2 = a.chStart.getOrElse(c2) { 0 }
+                                val abs = base2 + st.srcStart
+                                val ld2 = cache.laid(c2)
+                                ld2.grow((abs - base2).coerceAtLeast(0) + 300)
+                                val r2 = ld2.rendered(abs)
+                                var guard = 0
+                                while (!cache.reach(c2, r2) && guard++ < 600) withFrameNanos { }
+                                val p2 = cache.pageOf(c2, r2).coerceAtLeast(0)
+                                if (c2 == ch && p2 == page) return@collect
+                                if (c2 == ch) {
+                                    val nx = nextOf(ch, page)
+                                    val pv = prevOf(ch, page)
+                                    if (nx == (c2 to p2)) {
+                                        scope.launch { glide(-pw, nx) }
+                                        return@collect
+                                    }
+                                    if (pv == (c2 to p2)) {
+                                        scope.launch { glide(pw, pv) }
+                                        return@collect
+                                    }
+                                }
+                                Snapshot.withMutableSnapshot {
+                                    ch = c2; page = p2; drag = 0f
+                                }
+                            }
+                        }
+
+                        /*
+                         * 落地：把存档那个字翻成第几页。第一帧就摆出这一页，然后才备前后。
+                         * 只认排版与翻法，页数增长不算 —— 否则会把自己重启掉、落位永远做不完。
+                         */
+                        LaunchedEffect(cache, modeTick, chapters.size) {
+                            if (chapters.isEmpty()) return@LaunchedEffect
+                            ch = ch.coerceIn(0, chapters.size - 1)
+                            cache.ensure(ch, FIRST)
+                            val at = restoreAt
+                            val abs = a.chStart.getOrElse(ch) { 0 } + at.coerceAtLeast(0)
+                            if (at >= 0) {
+                                val ld = cache.laid(ch)
+                                ld.grow(at.coerceAtLeast(0) + 300)
+                                val r = ld.rendered(abs)
+                                var guard = 0
+                                while (!cache.reach(ch, r) && guard++ < 600) withFrameNanos { }
+                                page = cache.pageOf(ch, r)
+                                restoreAt = -1
+                                if (jumpFlash) {
+                                    jumpFlash = false
+                                    flashFrom = abs
+                                    flashTo = abs + 80
+                                }
+                            }
+                            cache.ensure(ch, page + 2)
+                            pageCount = cache.pageTotal(ch).coerceAtLeast(1)
+                            wantAt = -1
                             placed = true
                         }
-                        LaunchedEffect(armed, ch, pagesNow.size, wantPage) {
-                            if (!armed) return@LaunchedEffect
-                            if (restoreAt >= 0) return@LaunchedEffect
-                            placed = true
-                            // -1 = 没有人在请求翻页。这一格只在「明确要求翻到第几页」时动手。
-                            if (wantPage < 0) return@LaunchedEffect
-                            val t0 = wantPage.coerceIn(0, last)
-                            wantPage = -1
-                            if (t0 != page) page = t0
+
+                        /*
+                         * 备页。站得靠前就先切上一章整章：往回翻只能落在上一章最后一页，
+                         * 那一章没切完，[prevOf] 只能弹回。其余时候往后推 [AHEAD] 页。
+                         */
+                        val nowCh by rememberUpdatedState(ch)
+                        val nowPage by rememberUpdatedState(page)
+                        LaunchedEffect(cache) {
+                            var guard = 0
+                            while (isActive && guard++ < 200000) {
+                                val c = nowCh
+                                val p0 = nowPage
+                                var did = 0
+                                if (c > 0 && !cache.allPages(c - 1) && p0 <= BACK_URGENT) {
+                                    did = cache.ensure(c - 1, Int.MAX_VALUE)
+                                }
+                                if (did == 0) did = cache.ensure(c, p0 + AHEAD + 1)
+                                if (did == 0 && c > 0 && !cache.allPages(c - 1)) {
+                                    did = cache.ensure(c - 1, Int.MAX_VALUE)
+                                }
+                                if (did == 0 && cache.allPages(c) && c + 1 < chapters.size) {
+                                    did = cache.ensure(c + 1, FIRST)
+                                }
+                                if (did == 0) {
+                                    delay(60)
+                                    continue
+                                }
+                                withFrameNanos { }
+                            }
                         }
-                        LaunchedEffect(armed, ch) {
-                            if (!armed) return@LaunchedEffect
+
+                        /* 底栏那一条进度按薄页数算。切出新页不必立刻改，翻到才重算。 */
+                        LaunchedEffect(ch) {
+                            pageCount = cache.pageTotal(ch).coerceAtLeast(1)
+                        }
+
+                        /* 眼睛停在哪一页，把这一页第一个字记下来，重排时拿它回位。 */
+                        LaunchedEffect(ch, page) {
+                            val pg = cache.pageAt(ch, page) ?: return@LaunchedEffect
+                            cache.eyeAbs = cache.laid(ch).abs(pg.start)
+                        }
+
+                        /* 眼睛停在哪一页就记哪儿：底栏、退出存档、下次进来落位都读这一份。 */
+                        LaunchedEffect(armed, placed, ch) {
+                            if (!armed || !placed) return@LaunchedEffect
                             snapshotFlow { page }.collectLatest { p0 ->
-                                // 还没落稳就记，会把「章尾」当成读到的位置。
                                 if (restoreAt >= 0) return@collectLatest
-                                val pg = pagesNow.getOrNull(p0) ?: return@collectLatest
-                                val rel0 = laidNow.relIn(pg.start)
+                                /* 这一页先切出来：拿不到页就不记，免得把空位置写进存档。 */
+                                var guard = 0
+                                while (cache.pageAt(ch, p0) == null && guard++ < 60) withFrameNanos { }
+                                val pg = cache.pageAt(ch, p0) ?: return@collectLatest
+                                val rel0 = cache.laid(ch).relIn(pg.start)
+                                val base = a.chStart.getOrElse(ch) { 0 }
                                 eye.on = true
                                 eye.ch = ch
                                 eye.rel = rel0
                                 eye.len = a.text.length.coerceAtLeast(1)
                                 eye.progress =
-                                    ((a.chStart.getOrElse(ch) { 0 } + rel0).coerceIn(0, a.text.length))
-                                        .toFloat() / eye.len
+                                    ((base + rel0).coerceIn(0, a.text.length)).toFloat() / eye.len
                                 eye.no = chNos.getOrElse(ch) { 0 }
-                            eye.name = chapters.getOrNull(ch)?.title?.trim().orEmpty()
-                            }
-                        }
-                        // 念到哪一句，就翻到那一页。
-                        // 比的是原文偏移：srcStart 记的是章内第几个字，不是排版后的位置。
-                        LaunchedEffect(pagesNow.size, ch, a, laidNow) {
-                            BookPlayer.flow.collect { st ->
-                                if (!st.playing || st.srcStart < 0) return@collect
-                                if (st.chapter != ch) return@collect
-                                // 选着字的时候不翻页。
-                                if (bar.state == TextToolbarStatus.Shown) return@collect
-                                val abs = a.chStart.getOrElse(ch) { 0 } + st.srcStart
-                                var i = 0
-                                for (k in pagesNow.indices) {
-                                    if (laidNow.abs(pagesNow[k].start) <= abs) i = k else break
-                                }
-                                if (i != page) page = i
+                                eye.name = chapters.getOrNull(ch)?.title?.trim().orEmpty()
+                                delay(500)
+                                withContext(Dispatchers.IO) { saveAt(a, ch, rel0) }
                             }
                         }
 
-                        // 翻一页。章内和跨章走同一条路：没有过道页，没有第二套坐标，
-                        // 换章只换内容，不重建这一块，免得整页闪一下。
-                        val turn: (Int) -> Unit = { d ->
-                            flipAt = System.currentTimeMillis()
-                            if (d > 0) {
-                                if (page + 1 < pagesNow.size) page += 1
-                                else if (ch + 1 < chapters.size) { ch += 1; page = 0; wantPage = 0 }
-                            } else {
-                                if (page > 0) page -= 1
-                                else if (ch > 0) {
-                                    /* 退到上一章的最后一页。页是接着切的，上一章现在手上可能只有头几页 ——不能拿 pages().size 当总数，那会退到第 6 页。 */
-                                    cache.ensureAll(ch - 1)
-                                    val n = cache.pages(ch - 1).size
-                                    ch -= 1
-                                    page = (n - 1).coerceAtLeast(0)
-                                    wantPage = page
-                                }
+                        /*
+                         * 别处点了「跳到这一章的某个字」：先把它切出来，再按页表算页码。
+                         * 页数在切完之前一直在长，拿页号当目标会落错。
+                         */
+                        LaunchedEffect(armed, ch, wantAt) {
+                            if (!armed) return@LaunchedEffect
+                            val at0 = wantAt
+                            if (at0 < 0) return@LaunchedEffect
+                            wantAt = -1
+                            val ld = cache.laid(ch)
+                            ld.grow(at0.coerceAtLeast(0) + 300)
+                            val r = ld.rendered(a.chStart.getOrElse(ch) { 0 } + at0)
+                            var guard = 0
+                            while (!cache.reach(ch, r) && guard++ < 600) withFrameNanos { }
+                            page = cache.pageOf(ch, r).coerceAtLeast(0)
+                        }
+
+                        /* 手指拖多少整条挪多少；松手交给 [glide]。选区开着照拖，端点按全书位置留着。 */
+                        val dragger = rememberDraggableState { delta ->
+                            if (!settling) {
+                                drag = (drag + delta).coerceIn(-pw, pw)
                             }
                         }
-                        // 只有一页的时候不收左右划。
+
                         Box(
-                            Modifier.fillMaxSize()
-                                /* 左右翻：最外层自己接一道手势，抬手时判定。 */
-                                .pointerInput(ch, pi, pagesNow.size) {
-                                    val need = 56.dp.toPx()
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            val down = awaitPointerEvent(PointerEventPass.Initial)
-                                                .changes.firstOrNull { it.pressed && !it.previousPressed }
-                                                ?: continue
-                                            val id = down.id
-                                            val from = down.position
-                                            var to = from
-                                            while (true) {
-                                                val e = awaitPointerEvent(PointerEventPass.Initial)
-                                                val c = e.changes.firstOrNull { it.id == id } ?: break
-                                                to = c.position
-                                                if (!c.pressed) break
-                                            }
-                                            val dx = to.x - from.x
-                                            val dy = to.y - from.y
-                                            if (kotlin.math.abs(dx) > need &&
-                                                kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f
-                                            ) {
-                                                if (bar.state == TextToolbarStatus.Shown) {
-                                                    bar.hide(); selKey++
-                                                }
-                                                turn(if (dx > 0) -1 else 1)
-                                            }
+                            Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                                .draggable(
+                                    state = dragger,
+                                    orientation = Orientation.Horizontal,
+                                    enabled = !settling,
+                                    onDragStopped = { v ->
+                                        val nx = nextOf(ch, page)
+                                        val pv = prevOf(ch, page)
+                                        when {
+                                            v < -fling || drag < -pass ->
+                                                scope.launch { glide(if (nx == null) 0f else -pw, nx) }
+                                            v > fling || drag > pass ->
+                                                scope.launch { glide(if (pv == null) 0f else pw, pv) }
+                                            else -> scope.launch { glide(0f, null) }
                                         }
-                                    }
-                                }
+                                    },
+                                )
                         ) {
-                            // 底下这一层接「点空白」。字上的点击由正文自己接，不会重复。
-                            Box(
-                                Modifier.fillMaxSize().tap { if (canTap()) desk = !desk }
-                            )
-
-                            // 落好位之前只画一层纸。落好了再画正文，
-                            // 这样第一帧就是「存档那一页」，不会先画第 1 页再滑过去。
-                            if (!placed) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    T("正在铺纸…", size = 12, color = s.inkFaint)
-                                }
-                            } else AnimatedContent(
-                                targetState = ch to pi,
-                                transitionSpec = {
-                                    /* 方向按「从哪一页到哪一页」定，不认手上那一下。
-                                     * 往回翻和念到前面一句往回拽，都从左边进。 */
-                                    val back = if (targetState.first != initialState.first) {
-                                        targetState.first < initialState.first
-                                    } else targetState.second < initialState.second
-                                    val f = if (back) -1 else 1
-                                    slideInHorizontally(tween(210)) { w -> w * f } togetherWith
-                                        slideOutHorizontally(tween(210)) { w -> -w * f }
+                            PageCell(
+                                cache = cache, cell = trio.prev,
+                                style = bodyStyle, padH = padH, faint = s.inkFaint,
+                                dx = { drag - pw },
+                                titleOf = titleOf,
+                                onPiece = { k, pc -> putPiece(k, pc) },
+                                onTag = { abs -> whoAbs = abs },
+                                onLongPick = { id0, a0, a1 -> sel.pick(id0, a0, a1) },
+                                onLongStretchTo = { id0, i0 -> sel.moveCap(id0, i0) },
+                                onLongStretch = { p ->
+                                    hitAt(p)?.let { (id0, i0) -> sel.moveCap(id0, i0) }
                                 },
-                                label = "page",
-                                modifier = Modifier.fillMaxSize(),
-                            ) { target ->
-                                val c = target.first
-                                val pgNo = target.second
-                                val lp = cache.pages(c)
-                                val ld = cache.laid(c)
-                                val idx = pgNo.coerceIn(0, (lp.size - 1).coerceAtLeast(0))
-                                val pg = lp[idx]
-                                /* 一页 = 正文层 + 页脚层，两层叠在一起。 */
-                                Box(Modifier.fillMaxSize()) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxSize()
-                                            .padding(start = padH, end = padH, top = 14.dp, bottom = 26.dp)
-                                            .clipToBounds()
-                                    ) {
-                                        TextBlock(
-                                            laid = ld, from = pg.start, to = pg.end, style = bodyStyle,
-                                            lines = pg.lines,
-                                            hlFrom = markFrom, hlTo = markTo, selKey = selKey,
-                                            onDown = { abs -> anchor = abs; anchorAt = System.currentTimeMillis(); pressedAt = anchorAt },
-                                            onTag = { abs -> whoAbs = abs },
-                                            selRect = if (bar.state == TextToolbarStatus.Shown) bar.rect else Rect.Zero,
-                                            onSelStart = { abs -> anchor = abs; anchorAt = System.currentTimeMillis() },
-                                            onTap = { if (canTap()) desk = !desk },
-                                            canTap = { canTap() },
-                                            // 左右翻不用这条账：它按页切，不按块滚。
-                                            onLaid = { _, _ -> },
-
-                                        )
+                                onLongEnd = { longEnd() },
+                                onTap = { tapBlank() },
+                                canTap = { canTap() },
+                                inks = inksNow,
+                                onHandleMove = { which, at ->
+                                    dragging = true
+                                    val (k0, i0) = hitAt(at) ?: return@PageCell
+                                    if (which == 0) sel.moveDot(k0, i0) else sel.moveCap(k0, i0)
+                                },
+                                onHandleDrop = { dragging = false; longEnd() },
+                                onHandlePush = { which, at ->
+                                    /* 上下滚：只在越过屏幕上下沿时滚一小步；翻页档照旧按页翻。 */
+                                    if (effNow.turn == TurnMode.FLIP) {
+                                        edgeLatch.push(edgeAmount(at))
+                                    } else {
+                                        edgeStep(which, at)
                                     }
-                                    Row(
-                                        Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(start = padH, end = padH, bottom = 10.dp)
-                                            .fillMaxWidth()
-                                            .height(16.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        T("${idx + 1} / ${lp.size}", size = 10, color = s.inkFaint)
-                                        Spacer(Modifier.weight(1f))
-                                        T(
-                                            chapters.getOrNull(c)?.title ?: book.title,
-                                            size = 10, color = s.inkFaint, maxLines = 1,
-                                        )
+                                },
+                                handleColor = s.flame,
+                            )
+                            PageCell(
+                                cache = cache, cell = trio.at,
+                                style = bodyStyle, padH = padH, faint = s.inkFaint,
+                                dx = { drag },
+                                titleOf = titleOf,
+                                onPiece = { k, pc -> putPiece(k, pc) },
+                                onTag = { abs -> whoAbs = abs },
+                                onLongPick = { id0, a0, a1 -> sel.pick(id0, a0, a1) },
+                                onLongStretchTo = { id0, i0 -> sel.moveCap(id0, i0) },
+                                onLongStretch = { p ->
+                                    hitAt(p)?.let { (id0, i0) -> sel.moveCap(id0, i0) }
+                                },
+                                onLongEnd = { longEnd() },
+                                onTap = { tapBlank() },
+                                canTap = { canTap() },
+                                inks = inksNow,
+                                onHandleMove = { which, at ->
+                                    dragging = true
+                                    val (k0, i0) = hitAt(at) ?: return@PageCell
+                                    if (which == 0) sel.moveDot(k0, i0) else sel.moveCap(k0, i0)
+                                },
+                                onHandleDrop = { dragging = false; longEnd() },
+                                onHandlePush = { which, at ->
+                                    /* 上下滚：只在越过屏幕上下沿时滚一小步；翻页档照旧按页翻。 */
+                                    if (effNow.turn == TurnMode.FLIP) {
+                                        edgeLatch.push(edgeAmount(at))
+                                    } else {
+                                        edgeStep(which, at)
+                                    }
+                                },
+                                handleColor = s.flame,
+                            )
+                            PageCell(
+                                cache = cache, cell = trio.next,
+                                style = bodyStyle, padH = padH, faint = s.inkFaint,
+                                dx = { drag + pw },
+                                titleOf = titleOf,
+                                onPiece = { k, pc -> putPiece(k, pc) },
+                                onTag = { abs -> whoAbs = abs },
+                                onLongPick = { id0, a0, a1 -> sel.pick(id0, a0, a1) },
+                                onLongStretchTo = { id0, i0 -> sel.moveCap(id0, i0) },
+                                onLongStretch = { p ->
+                                    hitAt(p)?.let { (id0, i0) -> sel.moveCap(id0, i0) }
+                                },
+                                onLongEnd = { longEnd() },
+                                onTap = { tapBlank() },
+                                canTap = { canTap() },
+                                inks = inksNow,
+                                onHandleMove = { which, at ->
+                                    dragging = true
+                                    val (k0, i0) = hitAt(at) ?: return@PageCell
+                                    if (which == 0) sel.moveDot(k0, i0) else sel.moveCap(k0, i0)
+                                },
+                                onHandleDrop = { dragging = false; longEnd() },
+                                onHandlePush = { which, at ->
+                                    /* 上下滚：只在越过屏幕上下沿时滚一小步；翻页档照旧按页翻。 */
+                                    if (effNow.turn == TurnMode.FLIP) {
+                                        edgeLatch.push(edgeAmount(at))
+                                    } else {
+                                        edgeStep(which, at)
+                                    }
+                                },
+                                handleColor = s.flame,
+                            )
+                        }
+
+                        /*
+                         * 手柄拖出这一屏，攒够一页就翻。翻过一次之后，手指要回到屏里
+                         * 才认下一次。
+                         */
+                        var edgeAcc by remember(cache) { mutableFloatStateOf(0f) }
+                        var edgeArmed by remember(cache) { mutableStateOf(true) }
+                        edgeLatch.push = { d ->
+                            if (d == 0f) {
+                                edgeAcc = 0f
+                                edgeArmed = true
+                            } else {
+                                edgeAcc += d
+                                if (edgeArmed && kotlin.math.abs(edgeAcc) >= 14f) {
+                                    val dir = if (edgeAcc < 0f) -1 else 1
+                                    edgeAcc = 0f
+                                    edgeArmed = false
+                                    /* 先算目标：动画结束后才动这一格，那时 ch 已经换了。 */
+                                    val t0 = if (dir > 0) nextOf(ch, page) else prevOf(ch, page)
+                                    turn(dir)
+                                    /* 拖着手柄翻过去了：被拖那一头跟到新页的头一个字。新页还没画出来，
+                                       位置按页表算，不等那一块上报。 */
+                                    if (t0 != null && sel.on) {
+                                        val pg0 = cache.pageAt(t0.first, t0.second)
+                                        if (pg0 != null) {
+                                            sel.moveCapAt(
+                                                cellId(t0.first, t0.second), 0,
+                                                cache.laid(t0.first).abs(pg0.start),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1932,16 +2567,22 @@ fun ReadScreen(
                             }
                         }
                         // 念到哪，屏幕跟到哪。同一页内不重启滚动动画，一句一句排着队滚。
-                        /* 把正在念的那个字摆到屏幕上。 */
+                        /* 把正在念的那个字摆到屏幕上。已经在舒服的那一带就不动，每句都滚反而晃。 */
                         suspend fun follow(abs: Int) {
                             val bi = a.blockOf(abs).coerceIn(0, (a.bCount - 1).coerceAtLeast(0))
                             val vh = list.layoutInfo.viewportSize.height
                             if (vh <= 0) return
                             val want = (vh * 0.22f).toInt()
-                            val slackLo = (vh * 0.10f).toInt()
-                            val slackHi = (vh * 0.55f).toInt()
+                            val bandLo = (vh * 0.10f).toInt()
+                            /* 控制条展开时，底下那一条不算「看得见」。 */
+                            val bandHi = (vh * 0.55f).toInt().coerceAtMost(
+                                if (deskTopWin < Float.MAX_VALUE / 2f) {
+                                    (deskTopWin - listTop - 24f).toInt()
+                                } else Int.MAX_VALUE
+                            )
 
-                            var rec = laidMap[bi]
+                            val bid = -(bi + 1).toLong()
+                            var rec = pieces[bid]
                             if (rec == null) {
                                 // 这一块还没画出来。先把它滚进视口，等它画完再来一次。
                                 autoScroll = true
@@ -1949,63 +2590,49 @@ fun ReadScreen(
                                 withFrameNanos { }
                                 withFrameNanos { }
                                 autoScroll = false
-                                rec = laidMap[bi]
+                                rec = pieces[bid]
                             }
                             if (rec == null) return
 
-                            val (laid, lay) = rec
-                            val r = laid.rendered(abs)
+                            /* 落在块外时给 −1，别拿夹取后的值画。 */
+                            val r = if (abs < rec.bookFrom || abs > rec.bookTo) -1
+                                else (rec.laid.rendered(abs) - rec.from).coerceIn(0, rec.len)
                             val box = runCatching {
-                                if (r in 0 until lay.layoutInput.text.length) lay.getBoundingBox(r) else null
+                                if (r >= 0) rec.lay.getBoundingBox(r) else null
                             }.getOrNull()
                             val y = box?.top ?: 0f          // 这一行离块顶的像素
-                            val yo = box?.bottom ?: 0f
+
+                            /* 这一行现在就在那一带里：不动。 */
+                            val topNow = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == bi }
+                            if (topNow != null && box != null) {
+                                val curTop = topNow.offset + y
+                                val curBot = topNow.offset + box.bottom
+                                if (curTop >= bandLo && curBot <= bandHi) return
+                            }
 
                             /* 目标位置不能是负数。 */
                             val target = ((y - want).toInt()).coerceIn(0, y.toInt().coerceAtLeast(0))
-                            val top = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == bi }
-                            if (top != null) {
-                                // 这一行现在离视口顶有多远
-                                val base = top.offset.toFloat()
-                                val cur = base + y
-                                val curBot = base + yo
-                                // 已经舒舒服服在中间那一带，就不动 —— 每句都滚反而晃。
-                                if (cur >= slackLo && curBot <= vh - 60) return
-                            }
-                            // top == null：这一块根本不在视口里（在很下面或很上面）。
-                            // 这里不能提前 return：一屏翻完就再也不跟了。
+                            /* 走到这儿说明这一块整块不在视口里，滚过去。 */
                             autoScroll = true
                             runCatching { list.animateScrollToItem(bi, target) }
                             delay(120)
                             autoScroll = false
-
-                            // 记的账别无限长：超了就清，反正画出来的块会重新记。
-                            if (laidMap.size > 28) laidMap.clear()
                         }
 
-                        LaunchedEffect(playing, ps.total, list, bookNow.title) {
-                            if (ps.total <= 0) return@LaunchedEffect
-                            /* 这一条必须「怎么着都还活着」。 */
-                            while (isActive) {
-                                try {
-                                    snapshotFlow { Triple(ps.book, ps.chapter, ps.srcStart) }.collect { tri ->
-                                        if (tri.first != bookNow.title) return@collect
-                                        val pc = tri.second
-                                        val ss = tri.third
-                                        if (ss < 0) return@collect
-                                        if (list.isScrollInProgress) return@collect
-                                        // 正选着字呢，别把画面拽走 —— 一拽就跑到别处去，
-                                        // 手上那段选区也跟着没了。
-                                        if (bar.state == TextToolbarStatus.Shown) return@collect
-                                        if (System.currentTimeMillis() < quietUntil) return@collect
-                                        val abs = a.chStart.getOrElse(pc) { 0 } + ss
-                                        follow(abs)
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (t: Throwable) {
-                                    delay(400)
-                                }
+                        /*
+                         * 念到哪就摆到哪儿。不在那一带才动，在就不动 —— 不认方向、不认手指，
+                         * 往上往下拖出去，念到下一句都会被拉回来。
+                         */
+                        LaunchedEffect(list, a, book.id, alignTick) {
+                            BookPlayer.flow.collect { st ->
+                                if (!st.playing || st.srcStart < 0) return@collect
+                                if (!BookPlayer.owns(book.id)) return@collect
+                                if (sel.on || dragging) return@collect
+                                if (list.isScrollInProgress) return@collect
+                                if (System.currentTimeMillis() < quietUntil) return@collect
+                                if (st.chapter !in chapters.indices) return@collect
+                                val abs = a.chStart.getOrElse(st.chapter) { 0 } + st.srcStart
+                                follow(abs)
                             }
                         }
                         LazyColumn(
@@ -2023,17 +2650,36 @@ fun ReadScreen(
                                 val bc = runCatching { a.pCh[a.bParaFrom[bi]] }.getOrDefault(0)
                                 BlockText(
                                     a = a, bi = bi, style = bodyStyle,
-                                    hlFrom = markFrom, hlTo = markTo, selKey = selKey,
                                     tag = if (markOn) tagOf(bc) else null,
                                     tagSig = if (markOn) markTick + 1 else 0,
                                     paraGap = effNow.paraGap,
-                                    onDown = { abs -> anchor = abs; anchorAt = System.currentTimeMillis(); pressedAt = anchorAt; guardAt = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset },
                                     onTag = { abs -> whoAbs = abs },
-                                    selRect = if (bar.state == TextToolbarStatus.Shown) bar.rect else Rect.Zero,
-                                    onSelStart = { abs -> anchor = abs; anchorAt = System.currentTimeMillis() },
-                                    onTap = { if (canTap()) desk = !desk },
+                                    onLongPick = { id0, a0, a1 -> sel.pick(id0, a0, a1) },
+                                    onLongStretchTo = { id0, abs -> sel.moveCap(id0, abs) },
+                                    onLongStretch = { p ->
+                                    hitAt(p)?.let { (id0, abs) -> sel.moveCap(id0, abs) }
+                                },
+                                    onLongEnd = { longEnd() },
+                                    id = -(bi + 1).toLong(),
+                                    onPiece = { k, pc -> putPiece(k, pc) },
+                                    onTap = { tapBlank() },
                                     canTap = { canTap() },
-                                    onLaid = { ld, r -> laidMap[bi] = ld to r },
+                                    inks = inksNow,
+                                    onHandleMove = { which, at ->
+                                        dragging = true
+                                        val (k0, i0) = hitAt(at) ?: return@BlockText
+                                        if (which == 0) sel.moveDot(k0, i0) else sel.moveCap(k0, i0)
+                                    },
+                                    onHandleDrop = { dragging = false; longEnd() },
+                                    onHandlePush = { which, at ->
+                                    /* 上下滚：只在越过屏幕上下沿时滚一小步；翻页档照旧按页翻。 */
+                                    if (effNow.turn == TurnMode.FLIP) {
+                                        edgeLatch.push(edgeAmount(at))
+                                    } else {
+                                        edgeStep(which, at)
+                                    }
+                                },
+                                    handleColor = s.flame,
                                 )
                             }
                         }
@@ -2048,31 +2694,14 @@ fun ReadScreen(
             )
         )
 
-        // 选着字的时候，点屏幕任何地方都收起工具条、把选区也一起放掉。
-        if (bar.state == TextToolbarStatus.Shown) {
-            Box(
-                Modifier.fillMaxSize().pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val e = awaitPointerEvent(PointerEventPass.Initial)
-                            if (e.changes.any { it.changedToDownIgnoreConsumed() }) {
-                                shutAt = System.currentTimeMillis()
-                                bar.hide()
-                                selKey++
-                            }
-                        }
-                    }
-                }
-            )
-        }
-
         val a = atlas
         AnimatedVisibility(
-            visible = desk && bar.state != TextToolbarStatus.Shown,
+            visible = desk && !sel.on,
             enter = slideInVertically(tween(200)) { it } + fadeIn(),
             exit = slideOutVertically(tween(170)) { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
+            Box(Modifier.onGloballyPositioned { deskTopWin = it.positionInWindow().y }) {
             Desk(
                 title = chapterTitle,
                 ch = ch,
@@ -2093,7 +2722,7 @@ fun ReadScreen(
                 onToc = { toc = true },
                 onSet = { bookSet = true },
                 onSeek = { frac ->
-                    // 拖到哪就停在哪，念也跟着过去。只挪画面的话，跟读那条隔一会儿就把画面拽回来。
+                    /* 只挪画面不动声音：改播放位置会让正在念的那一句跳掉。 */
                     quietUntil = System.currentTimeMillis() + 2200
                     val n = pageCount.coerceAtLeast(1)
                     val target = (frac * (n - 1)).roundToInt().coerceIn(0, n - 1)
@@ -2106,56 +2735,41 @@ fun ReadScreen(
                         if (pg != null) charAt = cc.laid(ch).relIn(pg.start)
                     }
                     page = target
-                    wantPage = -1
+                    wantAt = -1
                     if (effNow.turn != TurnMode.FLIP && a2 != null && charAt >= 0) {
                         val abs = a2.chStart.getOrElse(ch) { 0 } + charAt
                         scope.launch { list.scrollToItem(a2.blockOf(abs)) }
                     }
-                    if (playing && charAt >= 0) {
-                        scope.launch { beginAt(app, feed, ch, charAt, effNow, bookNow.tuneJson) }
-                    }
                 },
                 onPrevCh = {
                     if (ch > 0) {
-                        ch -= 1; wantPage = 0; page = 0
+                        ch -= 1; wantAt = 0; page = 0
                         val a2 = atlas
                         if (effNow.turn != TurnMode.FLIP && a2 != null) {
                             scope.launch { list.scrollToItem(a2.blockOf(a2.chStart.getOrElse(ch) { 0 })) }
                         }
-                        /* 正在念的时候换章，声音也得跟过去，否则「跟着念的位置滚」那条会把画面拽回来。 */
-                        if (playing) scope.launch { beginAt(app, feed, ch, 0, effNow, bookNow.tuneJson) }
+                        /* 念着的时候不换声音：下一句念出来，画面自己回到耳朵那一处。 */
                     }
                 },
                 onNextCh = {
                     if (ch + 1 < chapters.size) {
-                        ch += 1; wantPage = 0; page = 0
+                        ch += 1; wantAt = 0; page = 0
                         val a2 = atlas
                         if (effNow.turn != TurnMode.FLIP && a2 != null) {
                             scope.launch { list.scrollToItem(a2.blockOf(a2.chStart.getOrElse(ch) { 0 })) }
                         }
-                        if (playing) scope.launch { beginAt(app, feed, ch, 0, effNow, bookNow.tuneJson) }
                     }
                 },
                 onPrevLine = { stepLine(-1) },
                 onNextLine = { stepLine(1) },
                 onPlay = {
-                    if (playing) BookPlayer.holder?.pauseNow()
-                    else {
-                        /* 手指刚在正文上按过就从那儿开口；否则续这一场、再退到座位。
-                         * 隔久了的老 anchor 不算 —— 滑一下屏幕会留一个，拿它当起点就跳走了。 */
-                        val at = anchor.takeIf {
-                            it > 0 && a != null && a.chOfAbs(it) == ch &&
-                                System.currentTimeMillis() - anchorAt < 3000
-                        } ?: -1
-                        if (at > 0) {
-                            anchor = -1
-                            scope.launch {
-                                feed.rate = rate
-                                beginAt(app, feed, ch, anchorRel(a, ch, at), effNow, bookNow.tuneJson)
-                            }
-                        } else {
-                            startListen()
-                        }
+                    if (playing) {
+                        BookPlayer.holder?.pauseNow()
+                    } else if (BookPlayer.holds(book.id)) {
+                        /* 这一场还在：接着放那一条已经合成好的音频，不重新起一场。 */
+                        BookPlayer.holder?.resumeNow()
+                    } else {
+                        startFromHere()
                     }
                 },
                 onRate = { rateOpen = true },
@@ -2163,8 +2777,27 @@ fun ReadScreen(
                 onStopPick = { stopOpen = true },
                 // 「不听了」：连通知一起收掉。
                 onQuit = { BookPlayer.quit() },
-                hasSession = ps.total > 0,
+                hasSession = mine,
             )
+            }
+        }
+
+        /* 控制条收起时它那份顶边作废：正文不必给它让位。 */
+        LaunchedEffect(desk, sel.on) {
+            if (!(desk && !sel.on)) deskTopWin = Float.MAX_VALUE
+        }
+
+        /*
+         * 回到前台时把跟读那两条叫醒一次。
+         * 它们在后台被取消过，回来时流里没有新值，不叫就停在旧页面。
+         */
+        val life = LocalLifecycleOwner.current
+        DisposableEffect(life) {
+            val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) alignTick++
+            }
+            life.lifecycle.addObserver(obs)
+            onDispose { life.lifecycle.removeObserver(obs) }
         }
 
         // 念多快 / 听到哪 / 定时关闭都挂在这一层。放进控制条那个 Box 会被它的高度裁掉。
@@ -2198,7 +2831,7 @@ fun ReadScreen(
         whoAbs?.let { abs ->
             /* 这一签在哪一章。上下滚那一档一屏跨几章，签子可能来自下一章；按「当前读的那一章」存 pin，位置就偏了一整章，改了不生效。 */
             val pinCh = atlas?.chOfAbs(abs) ?: ch
-            /* 候选人是这本书里数出来的所有人，不是「配过嗓子的角色表」。 */
+            /* 候选人是这本书里数出来的所有人，不是「配过音色的角色表」。 */
             val cb0 = runCatching {
                 com.pagefold.reader.book.RuleCodec
                     .fromJson(bookNow.castJson.ifBlank { settings.castJson })
@@ -2257,29 +2890,48 @@ fun ReadScreen(
             )
         }
 
-        if (bar.state == TextToolbarStatus.Shown) {
-            SelPop(
-                bar = bar,
-                onCopy = {
-                    runCatching { bar.copyAction?.invoke() }
-                    bar.hide(); selKey++
-                },
-                onRead = {
-                    val at = anchor
-                    anchor = -1
-                    val a2 = atlas
-                    bar.hide(); selKey++
-                    scope.launch {
-                        runCatching {
-                            // 同上：选中的那一段只在本章里认。不然「读这段」会跳到别章。
-                            val keep = at.takeIf { it > 0 && a2 != null && a2.chOfAbs(it) == ch } ?: -1
+
+        /*
+         * 选区工具条。位置由它自己算：它要读列表此刻滚到哪儿，
+         * 读在这一层会让整页每滚一帧重组一次。
+         */
+        SelBar(
+            sel = sel,
+            pieces = pieces,
+            list = list,
+            listTop = listTop,
+            rootAt = rootAt,
+            rootW = rootW,
+            screenH = screenH,
+            onRect = { barRect = it },
+            onCopy = {
+                runCatching { copySel() }
+                sel.clear()
+            },
+            onRead = {
+                /* 先取起点再收选区：收完这几格就空了。起点取书里靠前那一头。 */
+                val at = if (sel.on) sel.loAbs else -1
+                val a2 = atlas
+                sel.clear()
+                scope.launch {
+                    runCatching {
+                        if (a2 == null || at < 0) {
+                            startListen(fromStore = true)
+                        } else {
+                            val c2 = a2.chOfAbs(at)
                             feed.rate = rate
-                            beginAt(app, feed, ch, anchorRel(a2, ch, keep), effNow, bookNow.tuneJson)
+                            beginAt(
+                                app, feed, c2,
+                                (at - a2.chStart.getOrElse(c2) { 0 }).coerceAtLeast(0),
+                                effNow, bookNow.tuneJson,
+                            )
                         }
                     }
-                },
-            )
-        }
+                }
+            },
+        )
+
+        /* 两个球由字块自己画、自己接拖动，见 [TextBlock]。这一层不再摆球。 */
 
         if (toc) {
             TocSheet(
@@ -2287,12 +2939,13 @@ fun ReadScreen(
                 current = ch,
                 onPick = { i ->
                     ch = i.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
-                    wantPage = 0
+                    /* 页码一起归零：同步那条按 (章, 页) 找下标，留着旧页码会落到新章的第三、四页。 */
+                    page = 0
+                    wantAt = 0
                     val a2 = atlas
                     if (effNow.turn != TurnMode.FLIP && a2 != null) {
                         scope.launch { list.scrollToItem(a2.blockOf(a2.chStart.getOrElse(ch) { 0 })) }
                     }
-                    if (playing) scope.launch { beginAt(app, feed, ch, 0, effNow, bookNow.tuneJson) }
                     toc = false
                 },
                 onClose = { toc = false },
@@ -2314,8 +2967,8 @@ fun ReadScreen(
                     app.shelf.setCast(book.id, json)
                     bookNow = bookNow.copy(castJson = json)
                     castVer++
-                    // 嗓子变了，旧那段音频就不作数了：缓存键里带嗓音，天然分开。
-                    // 但正在放的那一段还是老嗓子 —— 得从这一句重新开口。
+                    // 音色变了，旧那段音频就不作数了：缓存键里带音色，天然分开。
+                    // 但正在放的那一段还是老音色 —— 得从这一句重新开口。
                     recue = true
                 },
                 onStyle = { narrator, style ->
@@ -2327,44 +2980,33 @@ fun ReadScreen(
                     castVer++
                     recue = true
                 },
-                prep = prepNow,
+                prep = prep,
                 chLabel = { c ->
                     com.pagefold.reader.book.ChapterNo.label(
                         chNos.getOrElse(c) { 0 }, c, chapters.getOrNull(c)?.title.orEmpty(),
                     )
                 },
+                chFull = { c ->
+                    /* 目录里那一行原样写；没名的章写「第几章」。 */
+                    chapters.getOrNull(c)?.title?.trim().orEmpty().ifBlank {
+                        com.pagefold.reader.book.ChapterNo.label(
+                            chNos.getOrElse(c) { 0 }, c, "",
+                        )
+                    }
+                },
                 chCount = chapters.size,
                 nowCh = ch,
                 onPrefetch = { wantFrom, wantEnd ->
-                    // 正在备的时候，这颗按钮是「停手」。
+                    /* 正在备的时候，这颗按钮是「停手」。备货在后台跑，不占这一场。 */
                     if (prep?.running == true) {
-                        BookPlayer.quit()
-                        prep = null
-                        BookPlayer.say("不备了")
+                        com.pagefold.reader.play.Prep.stop()
                     } else {
-                    val last = (chapters.size - 1).coerceAtLeast(0)
-                    val from = wantFrom.coerceIn(0, last)
-                    val to = wantEnd.coerceIn(from, last)
-                    if (from > last) {
-                        BookPlayer.say("这本书没有这么多章")
-                    } else {
-                        val pool = Catalog.ours(effNow.engines, app.box.custom())
-                        if (pool.isEmpty()) {
-                            BookPlayer.say("一副嗓音都没开。先去定音里开一路")
-                        } else {
-                            // 备货要用同一套合成通道，所以得先把手上的播放让开。
-                            BookPlayer.holder?.stopNow()
-                            BookPlayer.say("从第 ${from + 1} 章备到第 ${to + 1} 章，备完自己收手")
-                            prep = PrepNow(true, from, 0, 0, to, "")
-                            BookPlayer.run(app) {
-                                it.play(
-                                    feed, from, 0, effNow, pool,
-                                    cacheOnlyMode = true, tune = bookNow.tuneJson,
-                                    stopCh = to,
-                                )
-                            }
-                        }
-                    }
+                        val last = (chapters.size - 1).coerceAtLeast(0)
+                        val from = wantFrom.coerceIn(0, last)
+                        val to = wantEnd.coerceIn(from, last)
+                        com.pagefold.reader.play.Prep.start(
+                            app, feed, book.id, from, to, effNow, bookNow.tuneJson,
+                        )
                     }
                 },
                 onTune = { j ->
@@ -2390,8 +3032,7 @@ fun ReadScreen(
                     bookNow = app.shelf.all().firstOrNull { it.id == book.id } ?: bookNow
                     castOpen = false
                     bookSet = false
-                    wantPage = 0
-                    restoreAt = at
+                    wantAt = at
                     jumpFlash = true
                     ch = c.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
                 },
@@ -2428,18 +3069,11 @@ fun ReadScreen(
     }
 }
 
-private fun anchorRel(a: Atlas?, ch: Int, anchor: Int): Int {
-    if (a == null) return 0
-    val base = a.chStart.getOrElse(ch) { 0 }
-    if (anchor <= 0) return 0
-    return (anchor - base).coerceIn(0, (a.chEnd.getOrElse(ch) { base } - base).coerceAtLeast(0))
-}
-
 private fun profileOf(app: App, book: BookMeta, s: Settings): CastProfile {
     val own = book.castJson.ifBlank { s.castJson }
     val cb = if (own.isNotBlank()) RuleCodec.fromJson(own) else null
     // 存下来的那个名字未必还在音色库里。
-    // 先看它在不在音色库里，不在就按开着的嗓源给一副，再不行留空 —— 空就是「未设置」。
+    // 先看它在不在音色库里，不在就按开着的声源给一副，再不行留空 —— 空就是「未设置」。
     val pool = Catalog.ours(s.engines, app.box.custom())
     val narWant = cb?.narrator?.ifBlank { s.narratorVoice } ?: s.narratorVoice
     val diaWant = cb?.dialog?.ifBlank { s.defaultVoice } ?: s.defaultVoice
@@ -2453,7 +3087,7 @@ private fun profileOf(app: App, book: BookMeta, s: Settings): CastProfile {
         n.alt.forEach { if (it.isNotBlank() && it !in off) { known += it; canon[it] = n.name } }
     }
     cb?.roles?.forEach { r ->
-        if (r.name.isNotBlank() && r.name !in off) {
+        if (r.name.isNotBlank() && r.name !in off && r.name !in cb.labels()) {
             known += r.name
             r.alt.forEach { if (it.isNotBlank() && it !in off) { known += it; canon[it] = r.name } }
         }
@@ -2476,8 +3110,8 @@ private fun profileOf(app: App, book: BookMeta, s: Settings): CastProfile {
         narratorStyle = cb?.narratorStyle?.ifBlank { s.narratorStyle } ?: s.narratorStyle,
         dialogStyle = cb?.dialogStyle?.ifBlank { s.dialogStyle } ?: s.dialogStyle,
         rules = cb?.active().orEmpty(),
-        voices = cb?.roles?.filter { it.voice.isNotBlank() }?.associate { it.name to it.voice }.orEmpty(),
-        styles = cb?.roles?.filter { it.style.isNotBlank() }?.associate { it.name to it.style }.orEmpty(),
+        voices = cb?.voiceMap().orEmpty(),
+        styles = cb?.styleMap().orEmpty(),
         ban = ban,
     )
 }
@@ -2519,10 +3153,10 @@ private suspend fun beginAtUnsafe(
     val head = raw[at]
     val cut = (rel - head.srcStart).coerceIn(0, head.text.length)
 
-    // 只用真正开着的嗓子。一副都没开就直说，别拿写死的名字去念。
+    // 只用真正念得出来的音色。一副都没有就直说，别拿写死的名字去念。
     val pool = Catalog.ours(s.engines, app.box.custom())
     if (pool.isEmpty()) {
-        BookPlayer.say("一副嗓音都没开。去定音里开一路，再来开讲")
+        BookPlayer.say("还没开音色。去定音里开一路声源。")
         return
     }
 
@@ -2535,7 +3169,7 @@ private suspend fun beginAtUnsafe(
         onPos = feed.onPos,
         linesOf = { i ->
             val ls = feed.linesOf(i)
-            // 空章节：整章空白，或者切句没切出东西。空表上 coerceIn 会抛，协程里没人接就是闪退。
+            // 空章节：整章空白，或者切句没切出东西。空表上 coerceIn 会抛。
             if (i != ch || ls.isEmpty()) ls
             else ls.toMutableList().also { m ->
                 val l = m[at.coerceIn(0, m.size - 1)]
@@ -2565,41 +3199,186 @@ private fun BlockText(
     a: Atlas,
     bi: Int,
     style: TextStyle,
-    hlFrom: Int,
-    hlTo: Int,
-    selKey: Int,
-    onDown: (Int) -> Unit,
     onTap: () -> Unit,
     canTap: () -> Boolean,
-    onLaid: (Laid, TextLayoutResult) -> Unit,
+    /** 这一块的身份，随位置一起交上去。 */
+    id: Long,
+    onPiece: (Long, SelPiece?) -> Unit,
     onTag: ((Int) -> Unit)? = null,
-    /** 选区在窗口坐标里的外框。没选区就是 [Rect.Zero]。 */
-    selRect: Rect = Rect.Zero,
-    /** 选区落在这一块上时，把选中的第一个字报回去。 */
-    onSelStart: (Int) -> Unit = {},
     /** 这一块的名字签，和它的「第几版」[tagSig]。 */
     tag: java.util.SortedMap<Int, String>? = null,
     tagSig: Int = 0,
     /** 「段间距」那一格。整章分块画，块内和块间都得按同一格走。 */
     paraGap: Int = 0,
+    /** 长按落在一个词上：块身份、块内起止下标。 */
+    onLongPick: ((Long, Int, Int) -> Unit)? = null,
+    /** 长按后手指挪到哪儿：块身份、块内下标。 */
+    onLongStretchTo: ((Long, Int) -> Unit)? = null,
+    /** 长按后手指挪到哪儿（窗口坐标，拖出这一块时才用）。 */
+    onLongStretch: ((Offset) -> Unit)? = null,
+    /** 松手。 */
+    onLongEnd: (() -> Unit)? = null,
+    /** 这一块要铺的底色。 */
+    inks: Inks? = null,
+    /** 手柄：按住拖动、松手。 */
+    onHandleMove: ((Int, Offset) -> Unit)? = null,
+    onHandleDrop: (() -> Unit)? = null,
+    /** 按住手柄不动时每帧推一次：哪一头、窗口坐标。滚不滚由调用方定。 */
+    onHandlePush: ((Int, Offset) -> Unit)? = null,
+    /** 手柄的颜色。 */
+    handleColor: Color = Color.Unspecified,
 ) {
     val laid = remember(a, bi, style, tag, tagSig, paraGap) {
         val f = a.bParaFrom.getOrElse(bi) { 0 }
         val t = a.bParaTo.getOrElse(bi) { f }
         val c = if (f < a.pCh.size) a.pCh[f] else 0
         val title = if (f == a.pStartOf(c)) a.chTitle.getOrElse(c) { "" } else ""
-        /* 块是段区间，不是整章 —— 直接把这一块的段范围交给 Laid，别让它从章首排到章尾（一章五十万字，那一量就是几秒）。 */
+        /* 块是段区间，不是整章 —— 直接把这一块的段范围交给 Laid，别让它从章首排到章尾。 */
         Laid(a, c, style, tag, Color.Unspecified, f, t, title, paraGap).also { it.growAll() }
     }
     /* 块与块之间也是一条段界（一块正好收在段尾），底下补上同样的间距。 */
     val gap = with(LocalDensity.current) { laid.gapSp.sp.toDp() }
+    DisposableEffect(id) { onDispose { onPiece(id, null) } }
     Box(Modifier.padding(bottom = gap)) {
         TextBlock(
             laid = laid, from = 0, to = laid.len, style = style,
-            hlFrom = hlFrom, hlTo = hlTo, selKey = selKey,
-            onDown = onDown, onTap = onTap, canTap = canTap, onLaid = onLaid, onTag = onTag,
-            selRect = selRect, onSelStart = onSelStart,
+            onTap = onTap, canTap = canTap,
+            id = id, onPiece = onPiece, onTag = onTag,
+            onLongPick = onLongPick, onLongStretchTo = onLongStretchTo,
+            onLongStretch = onLongStretch, onLongEnd = onLongEnd,
+            inks = inks,
+            onHandleMove = onHandleMove, onHandleDrop = onHandleDrop,
+            onHandlePush = onHandlePush,
+            handleColor = handleColor,
         )
+    }
+}
+
+/**
+ * [from] 到 [to] 在排版结果里逐行的贴字矩形，坐标是文本局部。
+ *
+ * 行首尾的空白跳过：段首缩进和行尾留白不该被框进去。
+ */
+private fun TextLayoutResult.inkRects(from: Int, to: Int): List<Rect> {
+    val text = layoutInput.text
+    val n = text.length
+    val a = from.coerceIn(0, n)
+    val b = to.coerceIn(a, n)
+    if (a >= b || lineCount <= 0) return emptyList()
+    val la = getLineForOffset(a)
+    val lb = getLineForOffset(b - 1)
+    if (la < 0 || lb < la) return emptyList()
+    val out = ArrayList<Rect>(lb - la + 1)
+    for (line in la..lb) {
+        if (line >= lineCount) break
+        val s0 = maxOf(a, getLineStart(line))
+        val e0 = minOf(b, getLineEnd(line, true))
+        if (e0 <= s0) continue
+        var i = s0
+        while (i < e0 && text[i].isWhitespace()) i++
+        var j = e0
+        while (j > i && text[j - 1].isWhitespace()) j--
+        if (j <= i) continue
+        val l = runCatching { getBoundingBox(i) }.getOrNull() ?: continue
+        val r = runCatching { getBoundingBox(j - 1) }.getOrNull() ?: continue
+        if (r.right <= l.left) continue
+        out.add(Rect(l.left, getLineTop(line), r.right, getLineBottom(line)))
+    }
+    return out
+}
+
+/** 翻页那一档的一格：正文加页脚。三格并排，靠外层的位移决定看见哪一格。 */
+@Composable
+private fun PageCell(
+    cache: ChapterCache,
+    cell: Pair<Int, Int>?,
+    style: TextStyle,
+    padH: androidx.compose.ui.unit.Dp,
+    faint: Color,
+    dx: () -> Float,
+    titleOf: (Int) -> String,
+    onPiece: (Long, SelPiece?) -> Unit,
+    onTag: (Int) -> Unit,
+    onLongPick: (Long, Int, Int) -> Unit,
+    onLongStretchTo: (Long, Int) -> Unit,
+    onLongStretch: (Offset) -> Unit,
+    onLongEnd: () -> Unit,
+    onTap: () -> Unit,
+    canTap: () -> Boolean,
+    /** 这一页要铺的底色。 */
+    inks: Inks? = null,
+    /** 手柄：按住拖动、松手。 */
+    onHandleMove: ((Int, Offset) -> Unit)? = null,
+    onHandleDrop: (() -> Unit)? = null,
+    /** 按住手柄不动时每帧推一次：哪一头、窗口坐标。滚不滚由调用方定。 */
+    onHandlePush: ((Int, Offset) -> Unit)? = null,
+    /** 手柄的颜色。 */
+    handleColor: Color = Color.Unspecified,
+) {
+    /* 页表多切出一页，这一格跟着换内容；只读不断言，别把它当重启条件。 */
+    @Suppress("UNUSED_VARIABLE") val ver = cache.ver
+    /* 这一页还没切出来：催一次。切页由备页那条路负责，这里只补缺。 */
+    LaunchedEffect(cell) {
+        if (cell != null && cache.pageAt(cell.first, cell.second) == null) {
+            cache.ensure(cell.first, cell.second + 1)
+        }
+    }
+    /* 页码越界或那一页还没切出来，就画这一章手上最后那一页：屏上不留空纸。 */
+    val c0 = cell
+    val total = if (c0 == null) 0 else cache.pageTotal(c0.first)
+    val idx = if (c0 == null) -1 else c0.second.coerceIn(0, (total - 1).coerceAtLeast(0))
+    val pg = if (c0 != null && idx >= 0) cache.pageAt(c0.first, idx) else null
+    val myId = if (c0 != null && pg != null) cellId(c0.first, idx) else 0L
+    /*
+     * 这一格换页或退出组合时把旧页从 [pieces] 摘掉。
+     * 不摘的话屏外那几页一直留在表里，选区会按它们各自的旧坐标一起铺出来。
+     */
+    DisposableEffect(myId) { onDispose { if (myId != 0L) onPiece(myId, null) } }
+    Box(Modifier.fillMaxSize().offset { IntOffset(dx().roundToInt(), 0) }) {
+        if (c0 != null && pg != null) {
+            val ld = cache.laid(c0.first)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = padH, end = padH, top = 14.dp, bottom = 26.dp)
+                    .clipToBounds()
+            ) {
+                TextBlock(
+                    laid = ld, from = pg.start, to = pg.end,
+                    style = style,
+                    lines = pg.lines,
+                    onTag = onTag,
+                    onLongPick = onLongPick,
+                    onLongStretchTo = onLongStretchTo,
+                    onLongStretch = onLongStretch,
+                    onLongEnd = onLongEnd,
+                    id = cellId(c0.first, idx),
+                    onPiece = onPiece,
+                    onTap = onTap,
+                    canTap = canTap,
+                    inks = inks,
+                    onHandleMove = onHandleMove, onHandleDrop = onHandleDrop,
+                    onHandlePush = onHandlePush,
+                    handleColor = handleColor,
+                )
+            }
+            Row(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = padH, end = padH, bottom = 10.dp)
+                    .fillMaxWidth()
+                    .height(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                /* 这一章切完才写总数。 */
+                T(
+                    if (cache.allPages(c0.first)) "${idx + 1} / $total" else "${idx + 1}",
+                    size = 10, color = faint,
+                )
+                Spacer(Modifier.weight(1f))
+                T(titleOf(c0.first), size = 10, color = faint, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -2609,153 +3388,339 @@ private fun TextBlock(
     from: Int,
     to: Int,
     style: TextStyle,
-    hlFrom: Int,
-    hlTo: Int,
-    selKey: Int,
-    onDown: (Int) -> Unit,
     onTap: () -> Unit,
     canTap: () -> Boolean,
+    /** 这一块的身份。 */
+    id: Long,
+    /** 这一块的位置、字数、排版结果交上去，选区的底色和手柄按它算。 */
+    onPiece: (Long, SelPiece?) -> Unit,
     /** 这一页最多画几行。 */
     lines: Int = 0,
-    onLaid: ((Laid, TextLayoutResult) -> Unit)? = null,
     /** 点到名字签上。参数是那一段的全书偏移。 */
     onTag: ((Int) -> Unit)? = null,
-    /** 选区在窗口坐标里的外框。没选区就是 [Rect.Zero]。 */
-    selRect: Rect = Rect.Zero,
-    /** 选区落在这一块上时，把选中的第一个字报回去。 */
-    onSelStart: (Int) -> Unit = {},
-
+    /** 长按落在一个词上：块身份、全书起止偏移。 */
+    onLongPick: ((Long, Int, Int) -> Unit)? = null,
+    /** 长按后手指挪到哪儿：块身份、全书偏移（手指还压在这块上时用）。 */
+    onLongStretchTo: ((Long, Int) -> Unit)? = null,
+    /** 长按后手指挪到哪儿（窗口坐标，拖出这一块时才用）。 */
+    onLongStretch: ((Offset) -> Unit)? = null,
+    /** 松手。 */
+    onLongEnd: (() -> Unit)? = null,
+    /** 这一块要铺的底色。null = 没有。 */
+    inks: Inks? = null,
+    /** 手柄被按住、被拖动。参数＝哪一头（0 起点 / 1 终点）、窗口坐标。 */
+    onHandleMove: ((Int, Offset) -> Unit)? = null,
+    /** 手柄松手。 */
+    onHandleDrop: (() -> Unit)? = null,
+    /** 按住手柄不动时每帧推一次：哪一头、窗口坐标。滚不滚由调用方定。 */
+    onHandlePush: ((Int, Offset) -> Unit)? = null,
+    /** 手柄的颜色。 */
+    handleColor: Color = Color.Unspecified,
 ) {
-    val s = LocalSkin.current
+    val density0 = LocalDensity.current
     // 和切页那边用的是同一个取字法：掐掉页尾换行，两边量出来、画出来才是同一份。
     val body = remember(laid, from, to) { laid.slice(from, to) }
     val lay = remember(laid, from) { Slot<TextLayoutResult>() }
-    val a = if (hlFrom >= 0) laid.rendered(hlFrom) - from else -1
-    val b = if (hlTo >= 0) laid.rendered(hlTo) - from else -1
-
     var inWindow by remember { mutableStateOf(Rect.Zero) }
-
-    /* 选区给的是窗口坐标，版面是块内坐标。取落在选区里的第一个字：
-       「从这里读」该从选中的第一个字开口，不是手指最后按下的那个字。
-       只扫选区顶端那一行 —— 拖手柄时每帧都会走到这儿，整块逐字量会卡。 */
-    LaunchedEffect(selRect, inWindow) {
+    val bookFrom = remember(laid, from) { laid.abs(from) }
+    val bookTo = remember(laid, from, to) { laid.abs(to).coerceAtLeast(laid.abs(from) + 1) }
+    /* 排版结果换一份就加一。上报放在副作用里，别在布局回调里写状态。 */
+    var layVer by remember(laid, from) { mutableIntStateOf(0) }
+    LaunchedEffect(layVer, inWindow) {
         val l = lay.v ?: return@LaunchedEffect
-        if (selRect == Rect.Zero || inWindow == Rect.Zero) return@LaunchedEffect
-        if (!inWindow.contains(selRect.center)) return@LaunchedEffect
-        val r = selRect.translate(-inWindow.left, -inWindow.top)
-        val line = l.getLineForVerticalPosition((r.top + 1f).coerceAtLeast(0f))
-        if (line !in 0 until l.lineCount) return@LaunchedEffect
-        val s0 = l.getLineStart(line)
-        val e0 = l.getLineEnd(line, visibleEnd = true)
-        for (i in s0 until minOf(e0, body.length)) {
-            val box = runCatching { l.getBoundingBox(i) }.getOrNull() ?: continue
-            if (box.height < 0.5f) continue
-            if (box.left >= r.left - 2f && box.right <= r.right + 2f) {
-                onSelStart(laid.abs(from + i))
-                break
-            }
-        }
+        if (inWindow.width <= 0f) return@LaunchedEffect
+        onPiece(id, SelPiece(id, laid, from, bookFrom, bookTo, l, inWindow))
     }
 
-    key(selKey) {
-        /* 选择域放在块自己身上，不往上包。这是 Compose 里选择与滚动抢同一份指针事件的必然冲突，不是参数没调好。 */
-        SelectionContainer {
-            BasicText(
-                text = body,
-                style = style,
-                maxLines = if (lines > 0) lines else Int.MAX_VALUE,
-                overflow = TextOverflow.Clip,
-                onTextLayout = { r ->
-                    lay.v = r
-                    onLaid?.invoke(laid, r)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { inWindow = it.boundsInWindow() }
-                    .drawBehind {
-                        if (a < 0 || b <= a) return@drawBehind
-                        val l = lay.v ?: return@drawBehind
-                        val s0 = a.coerceIn(0, body.length)
-                        val e0 = b.coerceIn(s0, body.length)
-                        if (e0 > s0) drawPath(l.getPathForRange(s0, e0), s.flame.copy(alpha = 0.18f))
-                    }
-                    .pointerInput(laid, from) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val e = awaitPointerEvent(PointerEventPass.Initial)
-                                val c = e.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
-                                if (c != null) {
-                                    val off = lay.v?.getOffsetForPosition(c.position)
-                                    if (off != null && off >= 0) {
-                                        /* 先看是不是点在名字签上。签子是旁注，点它要的是「这一句归谁」，不是「从这里开始读」。 */
-                                        val tg = laid.tagAt(from + off)
-                                        if (tg != null && onTag != null) onTag(tg)
-                                        else onDown(laid.abs(from + off))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    /* 抬手算不算「点了一下」。少了第一条，LazyColumn 一边滑一边吃事件，抬手照样被当成点空白。 */
-                    .pointerInput(laid, from) {
-                        awaitPointerEventScope {
-                            var downPos: Offset? = null
-                            var downAt = 0L
-                            var far = 0f
-                            var eaten = false
-                            /* 按下那一下是不是落在名字签上。 */
-                            var onTagDown = false
-                            while (true) {
-                                val e = awaitPointerEvent(PointerEventPass.Final)
-                                val c0 = e.changes.firstOrNull() ?: continue
-                                if (c0.pressed && !c0.previousPressed) {
-                                    downPos = c0.position
-                                    downAt = c0.uptimeMillis
-                                    far = 0f
-                                    eaten = c0.isConsumed
-                                    val off0 = lay.v?.getOffsetForPosition(c0.position)
-                                    onTagDown = off0 != null && off0 >= 0 &&
-                                        laid.tagAt(from + off0) != null
-                                } else if (c0.pressed) {
-                                    val f0 = downPos
-                                    if (f0 != null) {
-                                        val d = (c0.position - f0).getDistance()
-                                        if (d > far) far = d
-                                        if (c0.isConsumed) eaten = true
-                                    }
-                                } else if (c0.previousPressed) {
-                                    val f0 = downPos
-                                    if (f0 != null) {
-                                        val d = (c0.position - f0).getDistance()
-                                        if (d > far) far = d
-                                        if (c0.isConsumed) eaten = true
-                                        if (!eaten && !onTagDown && far < 12f &&
-                                            c0.uptimeMillis - downAt < 320L && canTap()
-                                        ) onTap()
-                                        onTagDown = false
-                                    }
-                                    downPos = null
-                                }
-                            }
-                        }
-                    }
-            )
-        }
+    /*
+     * 底色画在这一块自己的坐标系里：滚到哪儿都是对的。
+     * 选区优先，念着的时候才画朗读那一份 —— 两层叠在一起会看成两处选区。
+     */
+    /** 这一块要铺的底色，坐标是本块排版结果里的坐标。 */
+    val inkLocal: () -> List<Pair<androidx.compose.ui.geometry.Rect, Color>> = {
+        val io = inks
+        val l = lay.v
+        val n = body.length
+        if (io == null || l == null || n <= 0) emptyList()
+        else if (io.on) {
+            /*
+             * 端点那一块用它自己记的块内下标，中间整块铺满。
+             * 在不在选区里按块的先后认：[pieceOrder] 在两种翻法下都单调，
+             * 不经过原文位置换算 —— 那个换算在名字签与段间空行处会退回去，
+             * 跨章选一段时中间的块就会被误判成「不在范围内」。
+             */
+            val me = pieceOrder(id)
+            if (me < io.loOrd || me > io.hiOrd) emptyList()
+            else {
+                val both = io.dotId == id && io.capId == id
+                val dFirst = io.dotFirst
+                /* 中间那几块从正文起画：块首那两行是章名，不该跟着铺色。 */
+                val mid = laid.headLen.coerceIn(0, n)
+                val a = when {
+                    both -> minOf(io.dotLocal, io.capLocal)
+                    io.dotId == id -> if (dFirst) io.dotLocal else mid
+                    io.capId == id -> if (dFirst) mid else io.capLocal
+                    else -> mid
+                }.coerceIn(0, n)
+                val b = when {
+                    both -> maxOf(io.dotLocal, io.capLocal) + 1
+                    io.dotId == id -> if (dFirst) n else io.dotLocal + 1
+                    io.capId == id -> if (dFirst) io.capLocal + 1 else n
+                    else -> n
+                }.coerceIn(a, n)
+                if (b <= a) emptyList() else l.inkRects(a, b).map { it to io.selColor }
+            }
+        } else if (io.marking) {
+            /*
+             * 只有真和这一块相交才画。两头先夹到本块的原文范围里；
+             * 落在块外的不能夹到块首，夹了就变成每块开头一小段不相干的高亮。
+             */
+            val lo = maxOf(io.markLo, bookFrom)
+            val hi = minOf(io.markHi, bookTo)
+            if (hi <= lo) emptyList()
+            else {
+                val a = (laid.rendered(lo) - from).coerceIn(0, n)
+                val b = (laid.rendered(hi - 1) - from + 1).coerceIn(0, n)
+                if (b <= a) emptyList() else l.inkRects(a, b).map { it to io.hlColor }
+            }
+        } else emptyList()
     }
+
+    /*
+     * 正在拖的那个球：手指此刻在窗口里的哪儿，哪一头。
+     * 存窗口坐标而不是块内坐标 —— 块会随内容滚动，块内坐标换算出来的位置会跟着漂。
+     */
+    var heldWin by remember { mutableStateOf<Offset?>(null) }
+    var hWhich by remember { mutableIntStateOf(0) }
+    /** 压着块内第 [i] 个字的球落在哪儿，块内坐标。[tail] = 贴字框右沿。 */
+    fun handleLocal(i: Int, tail: Boolean): Offset? {
+        val l = lay.v ?: return null
+        val n = l.layoutInput.text.length
+        if (n <= 0 || i < 0) return null
+        val k = i.coerceIn(0, n - 1)
+        val r = runCatching { l.getBoundingBox(k) }.getOrNull()
+        if (r != null && r.right > r.left) {
+            return Offset(if (tail) r.right else r.left, r.bottom)
+        }
+        val line = runCatching { l.getLineForOffset(k) }.getOrNull() ?: return null
+        val bot = runCatching { l.getLineBottom(line) }.getOrNull() ?: return null
+        val left = runCatching { l.getLineLeft(line) }.getOrNull() ?: 0f
+        val right = runCatching { l.getLineRight(line) }.getOrNull() ?: left
+        return Offset(if (tail) right else left, bot)
+    }
+
+    /* 两个球各压在哪，块内坐标。选区没开到这一块上就是 null。 */
+    val io0 = inks
+    val dotLocalPos: Offset? =
+        if (io0 != null && io0.on && io0.dotId == id) handleLocal(io0.dotLocal, !io0.dotFirst)
+        else null
+    val capLocalPos: Offset? =
+        if (io0 != null && io0.on && io0.capId == id) handleLocal(io0.capLocal, io0.dotFirst)
+        else null
+
+    /*
+     * 球的坐标和回调都走 rememberUpdatedState。
+     * 拖动时坐标每帧在变，若拿它当 pointerInput 的 key，协程会被不停地重启，
+     * 手势刚开头就断 —— 表现就是「选过一次之后再拖就没反应」。
+     */
+    val dotPosNow by rememberUpdatedState(dotLocalPos)
+    val capPosNow by rememberUpdatedState(capLocalPos)
+    val moveNow by rememberUpdatedState(onHandleMove)
+    val dropNow by rememberUpdatedState(onHandleDrop)
+    val pushNow by rememberUpdatedState(onHandlePush)
+    val winNow by rememberUpdatedState(inWindow)
+
+    BasicText(
+        text = body,
+        style = style,
+        maxLines = if (lines > 0) lines else Int.MAX_VALUE,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { r ->
+            lay.v = r
+            layVer++
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { inWindow = it.boundsInWindow() }
+            .drawWithContent {
+                drawContent()
+                for ((r, c) in inkLocal()) drawRect(c, Offset(r.left, r.top), r.size)
+                val rad = 5.5.dp.toPx()
+                dotLocalPos?.let { drawCircle(handleColor, rad, it) }
+                capLocalPos?.let { drawCircle(handleColor, rad, it) }
+            }
+            /* 按住球就拖。球和手指都在块内坐标里，只有一套。 */
+            .pointerInput(Unit) {
+                val grab = with(density0) { 30.dp.toPx() }
+                coroutineScope {
+                    /* 手指停着不动也要继续滚：按住就一帧推一次，滚不滚由调用方定。 */
+                    launch {
+                        while (isActive) {
+                            withFrameNanos { }
+                            val h = heldWin
+                            if (h != null) {
+                                pushNow?.invoke(hWhich, h)
+                                moveNow?.invoke(hWhich, h)
+                            }
+                        }
+                    }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val d0 = dotPosNow
+                        val c0 = capPosNow
+                        val w = when {
+                            d0 != null && (down.position - d0).getDistance() <= grab -> 0
+                            c0 != null && (down.position - c0).getDistance() <= grab -> 1
+                            else -> -1
+                        }
+                        if (w < 0) return@awaitEachGesture
+                        down.consume()
+                        hWhich = w
+                        val wp0 = winNow.topLeft + down.position
+                        heldWin = wp0
+                        moveNow?.invoke(w, wp0)
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                ch.consume()
+                                val wp1 = winNow.topLeft + ch.position
+                                heldWin = wp1
+                                moveNow?.invoke(w, wp1)
+                            }
+                        } finally {
+                            /* 协程被取消也要收尾，否则「正在拖」一直挂着，后面全被挡住。 */
+                            heldWin = null
+                            dropNow?.invoke()
+                        }
+                    }
+                }
+            }
+            /*
+             * 长按选字：按住不动到时间就选，按住再拖就扩段。
+             * 起点用这一块自己的排版算，不经过窗口坐标查表。
+             */
+            .pointerInput(laid, from) {
+                coroutineScope {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        /* 按在手柄上：这一下归手柄，不能顺手把选区重选成一个词。 */
+                        val grab = with(density0) { 30.dp.toPx() }
+                        val held = (dotPosNow?.let { (down.position - it).getDistance() <= grab } == true) ||
+                            (capPosNow?.let { (down.position - it).getDistance() <= grab } == true)
+                        if (held) return@awaitEachGesture
+                        val slop = viewConfiguration.touchSlop
+                        var picked = false
+                        var far = 0f
+                        /* 按住不动不会有新的移动事件，长按得靠计时。 */
+                        val timer = launch {
+                            delay(400)
+                            if (far <= slop) {
+                                picked = true
+                                /* 按在哪个词上就选哪个词：跟系统选字同一套词界，只在本段内。 */
+                                val l = lay.v
+                                val off = l?.getOffsetForPosition(down.position) ?: -1
+                                if (l != null && off >= 0) {
+                                    val r = l.getWordBoundary(off)
+                                    val s0 = r.start.coerceAtLeast(0)
+                                    val s1 = (r.end - 1).coerceAtLeast(s0)
+                                    onLongPick?.invoke(id, s0, s1)
+                                }
+                            }
+                        }
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            val d = (ch.position - down.position).getDistance()
+                            if (d > far) far = d
+                            if (!picked) {
+                                /* 还没到时间就挪开了：这一下是翻页，不是选字。 */
+                                if (far > slop) break
+                            } else {
+                                ch.consume()
+                                val l = lay.v
+                                val inside = inWindow.contains(inWindow.topLeft + ch.position)
+                                val off = if (inside && l != null) l.getOffsetForPosition(ch.position) else -1
+                                if (l != null && off >= 0) {
+                                    /* 扩到手指那个词的末尾，不给半个词。 */
+                                    val r = l.getWordBoundary(off)
+                                    val s1 = (r.end - 1).coerceAtLeast(r.start)
+                                    onLongStretchTo?.invoke(id, s1)
+                                } else {
+                                    onLongStretch?.invoke(inWindow.topLeft + ch.position)
+                                }
+                            }
+                        }
+                        timer.cancel()
+                        if (picked) onLongEnd?.invoke()
+                    }
+                }
+            }
+            /* 抬手算不算点了一下：LazyColumn 滑的时候不收。 */
+            .pointerInput(laid, from) {
+                awaitPointerEventScope {
+                    var downPos: Offset? = null
+                    var downAt = 0L
+                    var far = 0f
+                    var eaten = false
+                    /* 按下那一下是不是落在名字签上。 */
+                    var onTagDown = false
+                    while (true) {
+                        val e = awaitPointerEvent(PointerEventPass.Final)
+                        val c0 = e.changes.firstOrNull() ?: continue
+                        if (c0.pressed && !c0.previousPressed) {
+                            downPos = c0.position
+                            downAt = c0.uptimeMillis
+                            far = 0f
+                            eaten = c0.isConsumed
+                            val off0 = lay.v?.getOffsetForPosition(c0.position)
+                            onTagDown = off0 != null && off0 >= 0 &&
+                                laid.tagAt(from + off0) != null
+                        } else if (c0.pressed) {
+                            val f0 = downPos
+                            if (f0 != null) {
+                                val d = (c0.position - f0).getDistance()
+                                if (d > far) far = d
+                                if (c0.isConsumed) eaten = true
+                            }
+                        } else if (c0.previousPressed) {
+                            val f0 = downPos
+                            if (f0 != null) {
+                                val d = (c0.position - f0).getDistance()
+                                if (d > far) far = d
+                                if (c0.isConsumed) eaten = true
+                                if (!eaten && far < 12f && c0.uptimeMillis - downAt < 420L &&
+                                    canTap()
+                                ) {
+                                    val off1 = lay.v?.getOffsetForPosition(f0)
+                                    val tg = if (off1 != null && off1 >= 0) laid.tagAt(from + off1) else null
+                                    /* 点在名字签上是「这一句归谁」，不是「从这里开始读」。 */
+                                    if (tg != null && onTag != null) onTag(tg)
+                                    else if (!onTagDown) onTap()
+                                }
+                                onTagDown = false
+                            }
+                            downPos = null
+                        }
+                    }
+                }
+            },
+    )
 }
 
 // ───────────────────────── 选中工具条 ─────────────────────────
 
+/**
+ * 挡住系统自带的选中菜单。选区那一段由 [ReadScreen] 自己画，这里什么都不做。
+ *
+ * 交给 BasicText 之后，长按就不会弹出系统那一套浮层。调用方是 [LocalTextToolbar]。
+ */
 class BookBar2 : TextToolbar {
-    var state by mutableStateOf(TextToolbarStatus.Hidden)
-    override val status: TextToolbarStatus get() = state
-    var copyAction: (() -> Unit)? = null
-    var rect by mutableStateOf(Rect.Zero)
+    override val status: TextToolbarStatus get() = TextToolbarStatus.Hidden
 
-    override fun hide() {
-        state = TextToolbarStatus.Hidden
-        copyAction = null
-    }
+    override fun hide() = Unit
 
     override fun showMenu(
         rect: Rect,
@@ -2763,36 +3728,101 @@ class BookBar2 : TextToolbar {
         onPasteRequested: (() -> Unit)?,
         onCutRequested: (() -> Unit)?,
         onSelectAllRequested: (() -> Unit)?,
-    ) {
-        this.rect = rect
-        state = TextToolbarStatus.Shown
-        copyAction = onCopyRequested
-    }
+    ) = Unit
 }
 
+/**
+ * 选区工具条：复制、从这里读。
+ *
+ * 贴的是书里靠前那一头那个字 —— 位置每一帧按那个字此刻在屏幕上的位置算，
+ * 正文滚它跟着滚；那一块滚出屏幕就被列表回收，取不到框，整条不画。
+ *
+ * @param pieces 块表。取不到就是那一块不在屏幕上
+ * @param onRect 自己占的那块交上去，点空白时让路
+ */
 @Composable
-private fun SelPop(bar: BookBar2, onCopy: () -> Unit, onRead: () -> Unit) {
+private fun SelBar(
+    sel: Sel,
+    pieces: Map<Long, SelPiece>,
+    /** 列表。滚动档的框要按它此刻的可见项现算。 */
+    list: androidx.compose.foundation.lazy.LazyListState,
+    /** 列表顶边在窗口里的位置。 */
+    listTop: Float,
+    rootAt: Offset,
+    rootW: Float,
+    screenH: Float,
+    gap: Dp = 10.dp,
+    onRect: (Rect) -> Unit,
+    onCopy: () -> Unit,
+    onRead: () -> Unit,
+) {
     val s = LocalSkin.current
-    val r = bar.rect
-    val gap = with(LocalDensity.current) { 52.dp.toPx() }
-    Popup(
-        offset = IntOffset(
-            (r.left.toInt() - 40).coerceIn(8, 2000),
-            (r.top - gap).toInt().coerceAtLeast(8),
-        ),
-        properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
-    ) {
-        Row(
-            Modifier.clip(RoundedCornerShape(12.dp))
-                .background(s.surface)
-                .border(1.dp, s.hairSoft, RoundedCornerShape(12.dp))
-                .padding(horizontal = 4.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BarText("复制", onCopy)
-            Box(Modifier.width(1.dp).height(14.dp).background(s.hairSoft))
-            BarText("从这里读", onRead)
+    /* 量过一次就留着：选区每开一次都从零量，量出来之前那一帧是透明的，看着闪。 */
+    var barW by remember { mutableIntStateOf(0) }
+    var barH by remember { mutableIntStateOf(0) }
+    val gapPx = with(LocalDensity.current) { gap.toPx() }
+
+    /*
+     * 这一处读的都是快照状态，订阅落在这一层，正文与别处不跟着重组：
+     * 块表的增删、列表滚到哪儿、块自己量出来的框。
+     */
+
+    val firstId = if (sel.dotFirst) sel.dotId else sel.capId
+    val firstLocal = if (sel.dotFirst) sel.dotLocal else sel.capLocal
+    val pc = if (sel.on && firstLocal >= 0) pieces[firstId] else null
+    /* 翻页档不滚，框是块自己量的那份；滚动档按列表此刻的可见项现算。 */
+    val box = if (pc == null) null else if (firstId >= 0) pc.box else run {
+        val bi = (-firstId - 1).toInt()
+        val vi = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == bi }
+        if (vi == null) null else {
+            val top = listTop + vi.offset
+            Rect(pc.box.left, top, pc.box.right, top + vi.size.toFloat())
         }
+    }
+    /*
+     * 框还没量出来时宽高是零，那时算出来的位置是左上角 —— 拿它摆一次就是「闪一下」。
+     * 这一帧不画，等块报了真框再说。
+     */
+    val ready = pc != null && box != null && box.width > 0f && box.height > 0f
+    val at = if (ready && pc != null && box != null) {
+        pc.handleAt(firstLocal, tail = false, at = box)
+    } else null
+
+    /* 那个字不在正文可见范围里就不画：翻到别的页、滚出屏幕，工具条跟着没。 */
+    val onPaper = at != null && rootW > 0f &&
+        at.x > rootAt.x && at.x < rootAt.x + rootW &&
+        at.y > rootAt.y && at.y < rootAt.y + screenH
+    if (!onPaper || at == null) {
+        LaunchedEffect(onPaper) { if (!onPaper) onRect(Rect.Zero) }
+        return
+    }
+
+    val bx = at.x - rootAt.x
+    val ay = at.y - rootAt.y
+    val x = (bx - barW / 2f).coerceIn(8f, (rootW - barW - 8f).coerceAtLeast(8f))
+    val up = ay - barH - gapPx
+    /* 顶上放不下就压在那一行上。 */
+    val y = (if (up >= 8f) up else ay - barH)
+        .coerceIn(8f, (screenH - barH - 8f).coerceAtLeast(8f))
+
+    Row(
+        Modifier
+            .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+            .alpha(if (barW > 0) 1f else 0f)
+            .onGloballyPositioned {
+                barW = it.size.width
+                barH = it.size.height
+                onRect(it.boundsInWindow())
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(s.surface)
+            .border(1.dp, s.hairSoft, RoundedCornerShape(12.dp))
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BarText("复制", onCopy)
+        Box(Modifier.width(1.dp).height(14.dp).background(s.hairSoft))
+        BarText("从这里读", onRead)
     }
 }
 
@@ -2810,7 +3840,7 @@ private fun BarText(text: String, onClick: () -> Unit) {
 
 // ───────────────────────── 篇目 ─────────────────────────
 
-/** 篇目。半张纸，不是整屏。整屏的列表会把人从正文里拽出来 —— 看书看到一半想跳回，眼睛还想留在原地。 */
+/** 篇目。半张纸，不是整屏。 */
 @Composable
 private fun TocSheet(
     titles: List<String>,
@@ -2864,70 +3894,48 @@ private val TONE_PRESETS = listOf(
     "慵懒", "严肃", "轻快", "磁性", "清冷", "急促", "耳语",
 )
 
-/** 正在备货的那一段：备到第几回、第几段、一共几段、要备到哪一回。 */
-private data class PrepNow(
-    val running: Boolean,
-    val ch: Int,
-    val at: Int,
-    val all: Int,
-    val to: Int,
-    val note: String,
-)
-
-/** 预缓存实况一行。「第 12 回 · 3 / 47 段」比任何说明都好用 —— 它回答的是「还要多久」。 */
+/** 预缓存实况一行：第几回、第几段、共几段。 */
 @Composable
-private fun PrepLine(prep: PrepNow?, gap: Int, nameOf: (Int) -> String) {
+private fun PrepLine(prep: com.pagefold.reader.play.Prep.Now?, nameOf: (Int) -> String) {
     val s = LocalSkin.current
     val row = prep
+    if (row == null) return
+    if (!row.running && row.note.isBlank()) return
     Box(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(9.dp))
             .background(s.panelSink)
             .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
-        if (row == null) {
-            T("尚未预缓存。上面那两格是起止章，按钮照它备。", size = 11, color = s.inkFaint)
-        } else if (row.running) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    T("正在备", size = 11, color = s.flame)
-                    Spacer(Modifier.width(7.dp))
-                    T(nameOf(row.ch), size = 13, color = s.ink, weight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    T(
-                        if (row.all > 0) "${row.at} / ${row.all} 段" else "正在切句",
-                        size = 11, color = s.inkDim,
+        Column {
+            if (!row.running) {
+                T(row.note, size = 11, color = s.inkDim)
+                return@Column
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("正在备", size = 11, color = s.flame)
+                Spacer(Modifier.width(7.dp))
+                T(nameOf(row.ch), size = 13, color = s.ink, weight = FontWeight.Medium)
+                Spacer(Modifier.weight(1f))
+                T(
+                    if (row.all > 0) "${row.at} / ${row.all} 段" else "正在切句",
+                    size = 11, color = s.inkDim,
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            T(
+                "要备到「" + nameOf(row.to) + "」" +
+                    if (row.all > 0) "，这一章还剩 ${(row.all - row.at).coerceAtLeast(0)} 段" else "",
+                size = 10, color = s.inkFaint,
+            )
+            if (row.all > 0) {
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(s.hair)) {
+                    Box(
+                        Modifier.fillMaxWidth((row.at.toFloat() / row.all).coerceIn(0f, 1f))
+                            .height(2.dp).background(s.flame)
                     )
                 }
-                Spacer(Modifier.height(5.dp))
-                T(
-                    "要备到「" + nameOf(row.to) + "」" +
-                        if (row.all > 0) "，这一章还剩 ${(row.all - row.at).coerceAtLeast(0)} 段" else "",
-                    size = 10, color = s.inkFaint,
-                )
-                if (row.all > 0) {
-                    Spacer(Modifier.height(6.dp))
-                    Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)).background(s.hair)) {
-                        Box(
-                            Modifier.fillMaxWidth((row.at.toFloat() / row.all).coerceIn(0f, 1f))
-                                .height(2.dp).background(s.flame)
-                        )
-                    }
-                }
-            }
-        } else {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    T(row.note.ifBlank { "备到" }, size = 11, color = s.inkDim)
-                    Spacer(Modifier.weight(1f))
-                    T(if (gap > 0) "共 $gap 章" else "没开", size = 10, color = s.inkFaint)
-                }
-                Spacer(Modifier.height(3.dp))
-                T(
-                    "上一次停在「" + nameOf(row.ch) + "」" +
-                        if (row.all > 0) " · ${row.at} / ${row.all} 段" else "",
-                    size = 11, color = s.ink,
-                )
             }
         }
     }
@@ -2945,9 +3953,11 @@ private fun BookSetSheet(
     onVoice: (Boolean, String) -> Unit,
     onStyle: (Boolean, String) -> Unit,
     onTune: (String) -> Unit,
-    prep: PrepNow?,
+    prep: com.pagefold.reader.play.Prep.Now?,
     /** 第几章在书里叫什么。备货那几行照它写。 */
     chLabel: (Int) -> String,
+    /** 目录里那一行的完整章名。挑章那张纸照它写。 */
+    chFull: (Int) -> String,
     /** 全书几章。预缓存那一格的上限。 */
     chCount: Int,
     /** 眼下停在第几章。没设过起止时，它当默认值。 */
@@ -2960,6 +3970,8 @@ private fun BookSetSheet(
     val focus = LocalFocusManager.current
     var pickVoice by remember { mutableStateOf<String?>(null) }
     var pickStyle by remember { mutableStateOf<String?>(null) }
+    var pickCh by remember { mutableStateOf(false) }
+    var pickChEnd by remember { mutableStateOf(false) }
 
     /** 这本书的改动先存在这张纸上，再整张交出去。 */
     var tuneJson by remember(book.id) { mutableStateOf(book.tuneJson) }
@@ -2978,7 +3990,14 @@ private fun BookSetSheet(
         onTune(tuneJson)
     }
 
-    /* 子纸（挑嗓子、挑调门）必须摆在这张纸外面，同级。 */
+    /* 子纸（挑音色、挑调门、挑章节）摆在这张纸外面，同级。 */
+    val mark = remember(tuneJson) { com.pagefold.reader.field.Tune.decode(tuneJson) }
+    val last = (chCount - 1).coerceAtLeast(0)
+    /* 没手动定过就跟着正在读的这一章走。 */
+    val follow = (mark["prepFollow"] ?: 1) != 0
+    val start = (if (follow) nowCh else (mark["prepStart"] ?: nowCh)).coerceIn(0, last)
+    val end = (mark["prepEnd"] ?: (start + eff.cacheChapters - 1)).coerceIn(start, last)
+
     Box(Modifier.fillMaxSize()) {
     Paper(
         title = "这一本怎么读",
@@ -3034,25 +4053,46 @@ private fun BookSetSheet(
                 }
 
                 // ── 驿传 ──────────────────────────────
-                // 分组名与顺序同定音那一块，两边指的是同一件事，叫法必须一样。
+                // 分组名与顺序同定音那一块一样。
                 Group("驿传")
                 Row2("按段落断语气", null) {
                     Pill(settings.cue) { app.field.edit { c -> c.copy(cue = it) } }
                 }
+                TuneRow("leadChars", eff, ::tune)
+                Row2("先念第一行就出声", "起播只合第一行，不等整块") {
+                    Pill(eff.headFirst) { v -> tune("headFirst", if (v) 1 else 0) }
+                }
                 TuneRow("prefetchChars", eff, ::tune)
-                TuneRow("chunkChars", eff, ::tune)
                 TuneRow("gapMs", eff, ::tune)
 
                 Group("预缓存")
-                val mark = remember(tuneJson) { com.pagefold.reader.field.Tune.decode(tuneJson) }
-                val last = (chCount - 1).coerceAtLeast(0)
-                val start = (mark["prepStart"] ?: nowCh).coerceIn(0, last)
-                val end = (mark["prepEnd"] ?: (start + eff.cacheChapters - 1)).coerceIn(start, last)
-                Row2("起始章", "从这一章开始备") {
-                    Num(start + 1, { tune("prepStart", it - 1) }, 1, chCount.coerceAtLeast(1), 1, "章")
+                Row2("起始章", if (follow) "跟着正在读的这一章" else "已定在这一章") {
+                    ChInput(
+                        start,
+                        { v ->
+                            val s0 = v.coerceIn(0, last)
+                            tune("prepFollow", 0)
+                            tune("prepStart", s0)
+                            /* 起始章走到结束章后面去了：结束章抬到同一章，区间不能倒着。 */
+                            if (end < s0) tune("prepEnd", s0)
+                        },
+                        0, last, chLabel,
+                    ) { pickCh = true }
                 }
                 Row2("结束章", "备到这一章为止") {
-                    Num(end + 1, { tune("prepEnd", it - 1) }, 1, chCount.coerceAtLeast(1), 1, "章")
+                    ChInput(
+                        end,
+                        { v -> tune("prepEnd", v.coerceIn(start, last)) },
+                        start, last, chLabel,
+                    ) { pickChEnd = true }
+                }
+                if (!follow) {
+                    Btn(
+                        "起始章跟着正在读的这一章",
+                        { tune("prepFollow", 1) },
+                        BtnKind.GHOST,
+                        Modifier.fillMaxWidth()
+                    )
                 }
                 Btn(
                     "结束章用全书最后一章",
@@ -3065,20 +4105,23 @@ private fun BookSetSheet(
                 Spacer(Modifier.height(10.dp))
                 PrepLine(
                     prep,
-                    gap = eff.cacheChapters.coerceIn(0, 20),
-                    /* 备货那几行也照书里称呼写：有个「序」在那儿，位置 + 1 就多算一章。 */
+                    /* 备货那几行照书里称呼写。 */
                     nameOf = chLabel,
                 )
 
                 Spacer(Modifier.height(8.dp))
-                val readyEnd = (com.pagefold.reader.field.Tune.decode(tuneJson)["prepEnd"]
-                    ?: (start + eff.cacheChapters - 1)).coerceIn(start, last)
                 Btn(
                     if (prep?.running == true) "这就停手"
-                    else "把第 ${start + 1} 到第 ${readyEnd + 1} 章备下",
-                    { onPrefetch(start, readyEnd) },
+                    else if (start == end) "只备「${chLabel(start)}」"
+                    else "把「${chLabel(start)}」到「${chLabel(end)}」备下",
+                    { onPrefetch(start, end) },
                     if (prep?.running == true) BtnKind.DANGER else BtnKind.GHOST,
                     Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                T(
+                    "只支持从一章的开头播起。如果从中间听，则需要重新合成。",
+                    size = 10, color = s.inkFaint,
                 )
 
                 Group("取音频的方式")
@@ -3137,6 +4180,35 @@ private fun BookSetSheet(
                     pickStyle = null
                 },
                 onClose = { pickStyle = null },
+            )
+        }
+
+        if (pickCh) {
+            ChSheet(
+                title = "起始章",
+                count = chCount,
+                current = start,
+                from = 0,
+                full = chFull,
+                onPick = { v ->
+                    val s0 = v.coerceIn(0, last)
+                    tune("prepFollow", 0)
+                    tune("prepStart", s0)
+                    if (end < s0) tune("prepEnd", s0)
+                },
+                onClose = { pickCh = false },
+            )
+        }
+
+        if (pickChEnd) {
+            ChSheet(
+                title = "结束章",
+                count = chCount,
+                current = end,
+                from = start,
+                full = chFull,
+                onPick = { v -> tune("prepEnd", v.coerceIn(start, last)) },
+                onClose = { pickChEnd = false },
             )
         }
     }
@@ -3204,6 +4276,91 @@ private fun Row2(label: String, note: String?, right: @Composable () -> Unit) {
     }
 }
 
+/**
+ * 章名步进器：中间那格写这一章在书里叫什么，点一下打开章节列表。
+ */
+@Composable
+private fun ChInput(
+    value: Int,
+    onChange: (Int) -> Unit,
+    min: Int,
+    max: Int,
+    name: (Int) -> String,
+    open: () -> Unit,
+) {
+    val s = LocalSkin.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Key("−") { if (value - 1 >= min) onChange(value - 1) }
+        Box(
+            Modifier.width(116.dp).height(32.dp).clip(RoundedCornerShape(8.dp))
+                .background(s.panelSink)
+                .tap { open() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                name(value),
+                fontSize = 12.sp,
+                color = s.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+        Key("+") { if (value + 1 <= max) onChange(value + 1) }
+    }
+}
+
+/** 从 [from] 起到最后一章，点一行定下来。 */
+@Composable
+private fun ChSheet(
+    title: String,
+    count: Int,
+    current: Int,
+    from: Int,
+    /** 这一章的完整章名，跟目录里那一行一样。 */
+    full: (Int) -> String,
+    onPick: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    val s = LocalSkin.current
+    val start = from.coerceIn(0, (count - 1).coerceAtLeast(0))
+    val rows = (start until count).toList()
+    val list = rememberLazyListState()
+    /* 打开时停在当前这一章上。 */
+    LaunchedEffect(Unit) {
+        val i = rows.indexOf(current)
+        if (i > 0) list.scrollToItem(i)
+    }
+    Paper(
+        title = title, onClose = onClose,
+        maxFraction = 0.78f, heightFraction = 0.78f, scroll = false,
+    ) {
+        if (rows.isEmpty()) {
+            T("这本书没有分章。", size = 13, color = s.ink)
+            return@Paper
+        }
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
+            items(count = rows.size) { i ->
+                val c = rows[i]
+                val on = c == current
+                Row(
+                    Modifier.fillMaxWidth()
+                        .tap { onPick(c); onClose() }
+                        .padding(vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    T(
+                        full(c), size = 13, color = if (on) s.flame else s.ink,
+                        maxLines = 2, modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    if (on) Icon(Icons.Default.Check, null, tint = s.flame, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Num(value: Int, onChange: (Int) -> Unit, min: Int, max: Int, step: Int, unit: String) {
     val s = LocalSkin.current
@@ -3227,7 +4384,7 @@ private fun Key(text: String, onClick: () -> Unit) {
     ) { Text(text, fontSize = 15.sp, color = s.inkDim) }
 }
 
-/** 挑嗓子。列表按嗓源分组；一路没开就是空的。 */
+/** 挑音色。列表按声源分组；一路没开就是空的。 */
 @Composable
 private fun VoiceSheet(
     title: String,
@@ -3242,7 +4399,7 @@ private fun VoiceSheet(
         maxFraction = 0.78f, heightFraction = 0.78f, scroll = false,
     ) {
         if (groups.isEmpty() || groups.all { it.second.isEmpty() }) {
-            T("一副嗓音都没有。", size = 13, color = s.ink)
+            T("一副音色都没有。", size = 13, color = s.ink)
             Spacer(Modifier.height(4.dp))
             T("去定音里开一路声源，添一副，回来就有得挑了。", size = 11, color = s.inkFaint)
             return@Paper
@@ -3508,7 +4665,7 @@ private fun Desk(
     }
 }
 
-/** 一个能被按的「字」。不画边框：一屏六个带框的格子，看着像仪表盘。 */
+/** 一个能被按的「字」。不画边框。 */
 @Composable
 private fun Tap(
     label: String,
@@ -3547,11 +4704,6 @@ private fun Tap(
 }
 
 private fun rateText(r: Int): String = com.pagefold.reader.field.Caps.speedText(r)
-
-private fun sleepShort(sec: Int): String {
-    val m = (sec + 59) / 60
-    return if (m >= 60) "${m / 60} 时 ${m % 60} 分" else "$m 分"
-}
 
 @Composable
 private fun SheetPop(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
@@ -3659,69 +4811,6 @@ private fun TimerPop(
             }
         }
     }
-}
-
-@Composable
-private fun Wheel(count: Int, initial: Int, unit: String, fmt: (Int) -> String, onChange: (Int) -> Unit) {
-    val s = LocalSkin.current
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = initial.coerceIn(0, (count - 1).coerceAtLeast(0)))
-    val fling = rememberSnapFlingBehavior(lazyListState = state)
-    Box(Modifier.height(132.dp).width(64.dp), contentAlignment = Alignment.Center) {
-        LazyColumn(
-            state = state,
-            flingBehavior = fling,
-            contentPadding = PaddingValues(vertical = 44.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items(count) { i ->
-                Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        fmt(i),
-                        fontSize = 18.sp,
-                        color = if (state.firstVisibleItemIndex == i) s.ink else s.inkFaint,
-                        fontWeight = if (state.firstVisibleItemIndex == i) FontWeight.Medium else FontWeight.Normal,
-                    )
-                }
-            }
-        }
-        Box(
-            Modifier.fillMaxWidth().height(44.dp)
-                .border(1.dp, s.hair, RoundedCornerShape(10.dp))
-        )
-    }
-    LaunchedEffect(state) {
-        snapshotFlow { state.firstVisibleItemIndex }.collect { onChange(it) }
-    }
-}
-
-@Composable
-private fun TopWord(text: String, onClick: () -> Unit) {
-    val s = LocalSkin.current
-    Text(
-        text, fontSize = 12.sp, color = s.inkDim,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .tap { onClick() }
-            .padding(horizontal = 9.dp, vertical = 7.dp)
-    )
-}
-
-@Composable
-private fun SoftWord(text: String, onClick: () -> Unit, on: Boolean = false, enabled: Boolean = true) {
-    val s = LocalSkin.current
-    val fg = when {
-        !enabled -> s.inkFaint.copy(alpha = 0.45f)
-        on -> s.flame
-        else -> s.inkDim
-    }
-    Text(
-        text, fontSize = 12.sp, color = fg,
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (on && enabled) s.flameGhost else Color.Transparent)
-            .tap(enabled) { onClick() }
-            .padding(horizontal = 11.dp, vertical = 8.dp)
-    )
 }
 
 @Composable
@@ -3879,7 +4968,7 @@ private val STOP_CHOICES = listOf(0, 1, 2, 3, 5, 10)
 
 private fun stopLabel(n: Int) = if (n <= 0) "一直听" else "$n 章"
 
-/** 切一章的签：哪几个位置是对白、各归谁。键是全书偏移，跟 [Laid] 取签、跟名字签点开时查的是同一把尺子。 */
+/** 切一章的签：哪几个位置是对白、各归谁。键是全书偏移。 */
 private fun cutMarks(
     t: String,
     c: Chapter,

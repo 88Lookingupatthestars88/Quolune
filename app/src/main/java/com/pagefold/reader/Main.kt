@@ -196,13 +196,6 @@ private fun TapAway(content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** 撑满剩余高度：Column 里给 Box 用。 */
-private fun Modifier.fillRest(): Modifier = this.layout { measurable, constraints ->
-    val h = if (constraints.maxHeight == Int.MAX_VALUE) 0 else constraints.maxHeight
-    val p = measurable.measure(constraints.copy(minHeight = 0, maxHeight = if (h == 0) Int.MAX_VALUE else h))
-    layout(p.width, if (h == 0) p.height else h) { p.place(0, 0) }
-}
-
 @Composable
 private fun Root(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
     if (s.consentRev < CONSENT_REV) {
@@ -319,7 +312,7 @@ private fun Home(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
             }
         }
 
-        // 头一次进来落「定音」：嗓源和钥匙没拨对，进书按播放是静音。
+        // 头一次进来落「定音」：声源和钥匙没拨对，进书按播放是静音。
         LaunchedEffect(Unit) {
             if (!s.choseHome) app.field.edit { it.copy(homeTab = 3, choseHome = true) }
         }

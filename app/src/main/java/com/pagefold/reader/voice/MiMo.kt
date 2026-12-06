@@ -48,8 +48,6 @@ class MiMo(
             "平静" to Regex("平静|淡淡地|淡然|从容|冷静|不紧不慢"),
         )
 
-        fun sniffCue(text: String): String? = CUE.firstOrNull { it.second.containsMatchIn(text) }?.first
-
         /** 把「快一点、高一点、什么语气」拼成一整句请求。 */
         fun askPhrase(speed: Int, pitch: Int, mood: String): String {
             val parts = ArrayList<String>(3)
@@ -94,11 +92,11 @@ class MiMo(
         /* 用哪个模型：三格各管一路，见 modelFor。 */
         val chosen = modelFor(voice, cfg)
 
-        /* 三个模型要的东西不一样，而且差别就在 audio.voice 这一格上：voicedesign  不要 voice。 */
+        /* 三个模型的差别就在 audio.voice 这一格：voicedesign 不要 voice。 */
         val isDesign = chosen.contains("voicedesign", true)
         val isClone = chosen.contains("clone", true) && !isDesign
 
-        /* 克隆音色的 voice 必须是整串 data URI，不能是名字。 */
+        /* 克隆音色的 voice 是整串 data URI，不是名字。 */
         val sample: String? = when {
             !isClone -> null
             voice.param.trim().startsWith("data:") -> voice.param.trim()
@@ -112,7 +110,7 @@ class MiMo(
         /* messages 只发一条 assistant，内容是正文。 */
         val tune = askPhrase(speed, pitch, mood)
         val said = when {
-            /* 造出来的音色：描述必须发（声音就是它生成的），快慢和音调也拼进同一条。 */
+            /* 造出来的音色：描述要发，快慢和音调拼在同一条里。 */
             isDesign -> {
                 val desc = voice.param.ifBlank { voice.desc }.trim().take(60)
                 val extra = askPhrase(speed, pitch, mood)

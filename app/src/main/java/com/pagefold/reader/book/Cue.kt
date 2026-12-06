@@ -54,8 +54,8 @@ object Cue {
      * @param next   后一块
      * @param mood   用户挑的情绪档
      * @param off    用户把段落判定关掉了
-     * @param style  这副嗓子自己的调门
-     * @param dialog 这块是对白。调用方从 [Line.isDialog] 传，比在剥掉引号的文本里找引号可靠。
+     * @param style  这副音色自己的调门
+      * @param dialog 这块是对白。调用方传 [Line.isDialog]。
      */
     fun of(
         text: String,
@@ -138,12 +138,12 @@ object Cue {
         else -> 300
     }
 
-    /** 交给嗓源的那一句「怎么念」。中性档不占位：发空串等于告诉对方照常念。 */
+    /** 交给声源的那一句「怎么念」。中性档发空串。 */
     fun say(style: String): String {
         val m = style.trim()
         if (m.isEmpty() || m == "平静" || m == "无") return ""
 
-        /* 切出来的那段里但凡还带逗号顿号括号，说明填的是一句话而不是一个标签，整个不发。 */
+        /* 切出来的那段里带逗号顿号括号，就整个不发。 */
         val head = m.split('，', ',', '。', '；', ';', '：', ':', '、', '（', '(', ' ', '\n')
             .firstOrNull { it.isNotBlank() }?.trim().orEmpty()
         if (head.isEmpty() || head.length > 4) return ""

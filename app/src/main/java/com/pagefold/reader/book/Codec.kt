@@ -47,7 +47,7 @@ object Codec {
         val blocks = spots.map { readAt(f, it, CHUNK) }.filter { it.isNotEmpty() }
         if (blocks.isEmpty()) return Hit("UTF-8", Charsets.UTF_8, 0)
 
-        /* 严格 UTF-8 全过，就是 UTF-8。Big5 与 GBK 的字节对极少凑成合法 UTF-8。 */
+        /* 严格解码全过就是 UTF-8。 */
         if (blocks.all { strictOk(it, Charsets.UTF_8, 0) }) return Hit("UTF-8", Charsets.UTF_8, 0)
 
         /* 没有 BOM 的 UTF-16：零字节成片且落在固定奇偶位。 */
@@ -104,7 +104,7 @@ object Codec {
         }
     }
 
-    /** 严格解码能不能全过。段首段尾可能截断一个多字节字符，各让 3 字节。 */
+    /** 严格解码能不能全过。段首段尾各让 3 字节。 */
     private fun strictOk(body: ByteArray, cs: Charset, bom: Int): Boolean {
         val b = if (bom in 1..body.size) body.copyOfRange(bom, body.size) else body
         if (b.isEmpty()) return true

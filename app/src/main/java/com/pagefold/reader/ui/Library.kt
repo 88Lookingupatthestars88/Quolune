@@ -312,7 +312,7 @@ Panel { T(it, size = 12, color = skin.bad) }
 }
 }
 
-/** 正在换封面的那本。放外面是因为选图是个异步回调，拿不到当时的局部状态。 */
+/** 正在换封面的那本。选图是异步回调，放在外面。 */
 private var renamingCover: BookMeta? = null
 
 @Composable
@@ -360,6 +360,7 @@ private fun EmptyShelf(onImport: () -> Unit) {
 @Composable
 private fun ContinueBar(b: BookMeta, onPlay: () -> Unit) {
     val s = LocalSkin.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     /* 整张卡都是「接着听」。只想看字，从底下那一格进。 */
     Panel(lift = true, onClick = onPlay) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -371,7 +372,7 @@ private fun ContinueBar(b: BookMeta, onPlay: () -> Unit) {
                     Spacer(Modifier.width(6.dp))
                     Box(Modifier.width(3.dp).height(3.dp).clip(CircleShape).background(s.inkFaint))
                     Spacer(Modifier.width(6.dp))
-                    MicroLabel("第 ${b.hearCh + 1} 章")
+                    MicroLabel(com.pagefold.reader.book.Chapters.labelOf(ctx, b.id, b.hearCh))
                 }
                 Spacer(Modifier.height(6.dp))
                 T(b.title, size = 15, weight = FontWeight.SemiBold, maxLines = 2, family = s.titleFont)
@@ -706,7 +707,7 @@ private fun ProgressLine(b: BookMeta) {
     val total = b.chapters
     if (total <= 1) return
     val at = b.chapterIndex.coerceIn(0, total - 1)
-    /* 第一章不画；往后的按比例，最细也留这么一截，不然大书开头看着跟没读一样。 */
+    /* 第一章不画；往后的按比例，最细留这么一截。 */
     val p = if (at <= 0) 0f else maxOf(at.toFloat() / (total - 1), MIN_BAR)
     Box(Modifier.fillMaxSize()) {
         Box(
@@ -747,7 +748,7 @@ private fun Dialog(scrim: Color, content: @Composable androidx.compose.foundatio
         Modifier.fillMaxSize().imePadding().background(scrim),
         contentAlignment = Alignment.Center
     ) {
-        // 遮罩不吃点击。点空白就关的话，打字打到一半手指一滑，改了半截的书名就没了。
+        // 遮罩不吃点击。
         // 只能从「算了」或者「存下」出去。
         Box(Modifier.padding(26.dp)) { Panel(lift = true) { content() } }
     }
@@ -779,9 +780,6 @@ private fun ShelfOption(text: String, on: Boolean, onClick: () -> Unit) {
         if (on) Icon(Icons.Default.Check, null, tint = s.flame, modifier = Modifier.size(16.dp))
     }
 }
-
-private fun fmtWan(chars: Long): String =
-    if (chars >= 10000) "%.1f 万字".format(chars / 10000f) else "$chars 字"
 
 // ───────────────────────── 导入 / 封面 ─────────────────────────
 

@@ -8,11 +8,12 @@ import android.graphics.drawable.Icon
 import com.pagefold.reader.App
 import com.pagefold.reader.Main
 import com.pagefold.reader.R
+import com.pagefold.reader.book.Chapters
 
 /**
  * 长按图标的第一条：接着上次听的那本念。另外三条写在 res/xml/shortcuts.xml。
  *
- * 位置每四秒落一次盘，这边跟着刷会一直重建快捷方式，所以按「书 + 章」和六十秒两重节流。
+  * 位置每四秒落一次盘。按「书 + 章」和六十秒两重节流。
  * 图标是 `sc_resume`：一副头戴，怀里一枚播放三角，跟应用图标是同一件东西。
  */
 object Shortcuts {
@@ -28,11 +29,8 @@ object Shortcuts {
         val b = app.shelf.all().maxByOrNull { maxOf(it.openedAt, it.heardAt) } ?: return
         val heard = b.heard && b.heardAt >= b.openedAt
 
-        val at = when {
-            heard -> "第 ${b.hearCh + 1} 章"
-            b.chapterNo > 0 -> "第 ${b.chapterNo} 章"
-            else -> "第 ${b.chapterIndex + 1} 节"
-        }
+        val at = if (heard) Chapters.labelOf(app, b.id, b.hearCh)
+        else Chapters.labelOf(app, b.id, b.chapterIndex)
         val key = b.id + "#" + (if (heard) -b.hearCh - 1 else b.chapterIndex)
         val now = System.currentTimeMillis()
         if (!force && key == lastKey && now - lastAt < 60_000L) return

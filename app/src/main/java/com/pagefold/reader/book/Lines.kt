@@ -20,7 +20,7 @@ data class Quote(
 /** 这本书里谁说了哪些话。和角色表分开存：角色表是配置，句库是正文的索引，丢了能重建。 */
 object Lines {
 
-    /** 「没认出是谁说的」那一格。用控制字符当键：正文里的名字不可能带它，所以它不会跟任何一个角色撞。 */
+    /** 「没认出是谁说的」那一格。用控制字符当键，正文里的名字不会带它。 */
     const val UNSURE = "\u0001"
 
     /** 这一格在界面上叫什么。 */
@@ -29,7 +29,7 @@ object Lines {
     /**
 * 句库版本。判据或存法一改就加一，老书进书架重扫。
 */
-    const val LINES_VER = 14
+    const val LINES_VER = 15
 
     /** 句库改过几次。界面拿它当 remember 的键：重扫完、删书、补建都要重算一次「没认出还有几句」。 */
     val tick = androidx.compose.runtime.mutableIntStateOf(0)
@@ -40,6 +40,7 @@ object Lines {
     /** 索引缓存。一本书一份，改完就换。 */
     private val head = HashMap<String, Map<String, Int>>()
 
+    /** 句库派生文件的目录。正文一变就能重建，放缓存区。 */
     fun dir(ctx: Context, bookId: String): File = File(File(ctx.filesDir, "lines"), bookId)
 
 
@@ -71,6 +72,7 @@ object Lines {
         tick.intValue++
         Who.drop(ctx, bookId)
         runCatching { dir(ctx, bookId).deleteRecursively() }
+        runCatching { Who.dir(ctx, bookId).deleteRecursively() }
     }
 
     /** 账展开完了：句数换成新的那一份，按章分好的旧账作废。调用方 [Who.derive]。 */
@@ -216,6 +218,8 @@ object Lines {
     ): Int {
         val d = dir(ctx, bookId)
         if (!d.exists()) d.mkdirs()
+        /* 整本重扫，删人留下的存根就跟新账对不上了。 */
+        runCatching { File(d, "off").deleteRecursively() }
 
         val names = namesOf(cb)
         /* 认人用全量名单，落库才按当前名单收口。 */
@@ -266,6 +270,7 @@ object Lines {
         cb.roles.forEach { r ->
             if (r.name.isNotBlank()) out += r.name
             r.alt.forEach { if (it.isNotBlank()) out += it }
+            r.members.forEach { if (it.isNotBlank()) out += it }
         }
         cb.off.forEach { if (it.isNotBlank()) out += it }
         return out.toList()
@@ -275,7 +280,7 @@ object Lines {
     private fun namesOf(cb: CastBook): List<String> {
         val on = cb.pool.filter { it.on }.map { it.name }.filter { it.isNotBlank() }
         if (on.isNotEmpty()) return on
-        val roles = cb.roles.map { it.name }.filter { it.isNotBlank() }
+        val roles = cb.roles.filter { !it.isGroup }.map { it.name }.filter { it.isNotBlank() }
         if (roles.isNotEmpty()) return roles
         return cb.pool.map { it.name }.filter { it.isNotBlank() }
     }
@@ -320,16 +325,16 @@ object Lines {
         return out
     }
 
-    /** 做一份最小可用的角色表剖面。嗓子这里用不上，留空。 */
+    /** 做一份最小可用的角色表剖面。音色这里用不上，留空。 */
     private fun profileOf(
         cb: CastBook,
         names: List<String>,
         self: Map<String, String>,
-        /** 建句库时为 true：删掉的人也要认得出来，否则他那几句会被兜底链送给别人。 */
+        /** 建句库时为 true：删掉的人也要认得出来。 */
         includeOff: Boolean = false,
     ): CastProfile {
         val off = if (includeOff) emptySet() else cb.off.toSet()
-        /* 别名映射从整份名单建：勾掉的人的表也得在，不然他的别名会被判成别人。 */
+        /* 别名映射从整份名单建，勾掉的人也在。 */
         val canon = HashMap<String, String>(names.size * 2)
         cb.pool.forEach { n ->
             n.alt.forEach { if (it.isNotBlank() && it !in off) canon[it] = n.name }
@@ -337,8 +342,10 @@ object Lines {
         cb.roles.forEach { r ->
             r.alt.forEach { if (it.isNotBlank() && it !in off) canon[it] = r.name }
         }
+        /* 组名只是标签：不认人，也不该占一句台词的归属。 */
+        val tags = cb.labels()
         val ban = Ban(
-            names = names.filter { it !in off },
+            names = names.filter { it !in off && it !in tags },
             gender = cb.sex,
             packs = cb.packs,
             extraVerb = cb.extraVerb,
@@ -372,7 +379,7 @@ object Lines {
 
     private val selfMem = HashMap<String, Map<String, String>>()
 
-    /** 建账时名单上是谁。账改过之后还要照旧写回去，不然 [has] 会以为这本书该重扫。 */
+    /** 建账时名单上是谁。改账之后照旧写回去，[has] 靠它判断要不要重扫。 */
     private fun builtNames(ctx: Context, bookId: String): List<String> =
         runCatching {
             JsonParser.parseString(File(dir(ctx, bookId), "index.json").readText()).asJsonObject
@@ -385,23 +392,132 @@ object Lines {
     /**
      * 把一个人从账上摘掉：他那几句归「没认出」，别人一个都不接。
      *
-     * 只改账，不重扫。
+     * 删之前把他名下那几句抄一份存根，[restore] 按它原样放回。
      *
-     * @return 改了归属的句数
+     * @return 改了归属的句数。-1 = 账和按人分的文件都没有，一句都没动。
      */
     fun evict(ctx: Context, bookId: String, name: String): Int {
         if (name.isBlank() || name == UNSURE) return 0
-        if (!Who.has(ctx, bookId)) return 0
+        if (!Who.repair(ctx, bookId)) return -1
+        val all = Who.of(ctx, bookId)
+        val mine = all.filter { it.who == name }
         var n = 0
-        val next = Who.of(ctx, bookId).map { s ->
+        val next = all.map { s ->
             if (s.who == name) { n++; s.copy(who = UNSURE) } else s
         }
-        if (n > 0) {
-            Who.write(ctx, bookId, next)
-            Who.derive(ctx, bookId, next, builtNames(ctx, bookId))
+        if (n == 0) return 0
+        writeStub(ctx, bookId, name, mine)
+        Who.write(ctx, bookId, next)
+        Who.derive(ctx, bookId, next, builtNames(ctx, bookId))
+        return n
+    }
+
+    /**
+     * 把一批人从名单上摘掉：他们的句子改归「没认出」，先给他们各留一份存根。
+     *
+     * 存根给 [restore] 用。
+     *
+     * @return 改了几句
+     */
+    fun evictAll(ctx: Context, bookId: String, names: Set<String>): Int {
+        if (names.isEmpty()) return 0
+        if (!Who.repair(ctx, bookId)) return -1
+        val all = Who.of(ctx, bookId)
+        val seen = HashSet<Long>(all.size * 2)
+        all.forEach { seen += key(it.ch, it.at) }
+        val next = ArrayList<Said>(all.size + 64)
+        val stubs = HashMap<String, MutableList<Said>>(names.size * 2)
+        var n = 0
+        all.forEach { s ->
+            if (s.who in names) {
+                n++
+                stubs.getOrPut(s.who) { ArrayList(8) } += s
+                next += s.copy(who = UNSURE)
+            } else next += s
         }
-        runCatching { file(ctx, bookId, name).delete() }
-        LineIndex.drop(ctx, bookId, name)
+        /* 账里没有、按人分的文件里却有的，一并归到「没认出」。 */
+        names.forEach { nm ->
+            val f = file(ctx, bookId, nm)
+            if (!f.exists()) return@forEach
+            readSaid(f, nm).forEach loop@{ s ->
+                if (!seen.add(key(s.ch, s.at))) return@loop
+                n++
+                stubs.getOrPut(nm) { ArrayList(8) } += s
+                next += s.copy(who = UNSURE)
+            }
+        }
+        if (n == 0) return 0
+        stubs.forEach { (who, list) -> writeStub(ctx, bookId, who, list) }
+        Who.write(ctx, bookId, next)
+        Who.derive(ctx, bookId, next, builtNames(ctx, bookId))
+        return n
+    }
+
+    /** 按人分的文件读成账上那几行。[who] 是这个文件的归主。 */
+    private fun readSaid(f: File, who: String): List<Said> {
+        val out = ArrayList<Said>(64)
+        runCatching {
+            f.bufferedReader().useLines { seq ->
+                for (ln in seq) {
+                    val a = ln.indexOf('\t')
+                    if (a <= 0) continue
+                    val b = ln.indexOf('\t', a + 1)
+                    if (b <= a) continue
+                    val ch = ln.substring(0, a).toIntOrNull() ?: continue
+                    val at = ln.substring(a + 1, b).toIntOrNull() ?: continue
+                    out += Said(ch, at, who, ln.substring(b + 1))
+                }
+            }
+        }
+        return out
+    }
+
+    /** 一个人名下那几句的存根。放在 `off/` 里，[Who.derive] 清 jsonl 时不碰它。 */
+    private fun stub(ctx: Context, bookId: String, name: String): File =
+        File(File(dir(ctx, bookId), "off"), Integer.toHexString(name.hashCode()) + ".jsonl")
+
+    private fun writeStub(ctx: Context, bookId: String, name: String, list: List<Said>) {
+        runCatching {
+            val f = stub(ctx, bookId, name)
+            f.parentFile?.mkdirs()
+            f.bufferedWriter().use { w ->
+                list.forEach { s -> w.write(s.ch.toString() + "\t" + s.at + "\n") }
+            }
+        }
+    }
+
+    /**
+     * 把删掉的那个人放回来：按存根把句子从「没认出」挪回他名下。不重扫。
+     *
+     * @return 挪回来的句数。没有存根就是 0，调用方去走补扫。
+     */
+    fun restore(ctx: Context, bookId: String, name: String): Int {
+        if (name.isBlank() || name == UNSURE) return 0
+        if (!Who.repair(ctx, bookId)) return 0
+        val f = stub(ctx, bookId, name)
+        if (!f.exists()) return 0
+        val want = HashSet<Long>(256)
+        runCatching {
+            f.bufferedReader().useLines { seq ->
+                seq.forEach { ln ->
+                    val a = ln.indexOf('\t')
+                    if (a <= 0) return@forEach
+                    val ch = ln.substring(0, a).toIntOrNull() ?: return@forEach
+                    val at = ln.substring(a + 1).toIntOrNull() ?: return@forEach
+                    want += key(ch, at)
+                }
+            }
+        }
+        if (want.isEmpty()) { f.delete(); return 0 }
+        val all = Who.of(ctx, bookId)
+        var n = 0
+        val next = all.map { s ->
+            if (s.who == UNSURE && key(s.ch, s.at) in want) { n++; s.copy(who = name) } else s
+        }
+        if (n == 0) { f.delete(); return 0 }
+        Who.write(ctx, bookId, next)
+        Who.derive(ctx, bookId, next, builtNames(ctx, bookId))
+        f.delete()
         return n
     }
 

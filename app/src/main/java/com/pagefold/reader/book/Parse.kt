@@ -42,7 +42,7 @@ object ChapterHead {
 
     private val ALL: List<Regex> = buildList {
         for (u in VOLUME) {
-            /* 章号与章名之间可能没有分隔符（「第345章幸福来的太突然」），所以不用强制要求。 */
+            /* 章号与章名之间可能没有分隔符，比如「第345章幸福来的太突然」。 */
             add(Regex("""^第\s*[$NUM]{1,9}\s*$u\s*.{0,40}$"""))
         }
         /* 序、尾声这一类：本身就是一个短词，后面可能跟个名字。 */
@@ -76,12 +76,6 @@ object ChapterHead {
     /** 是不是分卷标题。分卷后面常常紧接第一章，不能被当成碎块合掉。 */
     fun isVolume(s: String): Boolean =
         Regex("""^第\s*[$NUM]{1,9}\s*[卷集部篇幕]""").containsMatchIn(s.trim())
-
-    /** 是不是书里真写着的章名。自动分块出来的标题不算。 */
-    fun isTitle(s: String): Boolean = isLine(s) && !AUTO.matches(s.trim())
-
-    /** 自动分块的占位标题。 */
-    private val AUTO = Regex("""^第\s*\d+\s*节$""")
 
     /** 章名里带「第几章」的（这类架上只写章号，不写全名）。 */
     fun startsWithNo(s: String): Boolean =
@@ -132,7 +126,7 @@ object Parse {
 
     /**
      * 流式扫一遍已规范化的 UTF-8 文件，切章并计字数。不把全文读进内存。
-     * 调用前文件必须已经过 [Codec.rewrite]。
+     * 调用前文件先过 [Codec.rewrite]。
      */
     fun scan(f: File): Scanned {
 

@@ -22,7 +22,7 @@ object Why {
         "cosyvoice", "chattts", "sambert", "megatts", "fish-speech", "f5-tts",
     )
 
-    /** 这套协议下，语音模型的名字必须带哪个词。 */
+    /** 这套协议下语音模型的名字带哪个词。 */
     private fun mustContain(proto: String): String? = when (proto) {
         "mimo" -> "tts"
         else -> null
@@ -33,40 +33,33 @@ object Why {
 
     fun notSpeech(model: String, proto: String): Boolean = check(model, proto) != null
 
-    /** 每个用途各自认哪个字。空 = 这一格不判。 */
-    private fun needOf(role: String): String? = when (role) {
-        "design" -> "design"
-        "clone" -> "clone"
-        else -> "tts"
-    }
-
     /**
-* 这个模型能不能用在**这一格**上。返回 null = 放行，返回一句话 = 拦截理由。
+* 这个模型能不能用在这一格上。返回 null = 放行，返回一句话 = 拦截理由。
 *
 * @param proto 走哪套协议
-* @param role  "" = 朗读；"design" = 造嗓音；"clone" = 复刻嗓音
+* @param role  "" = 朗读；"design" = 造音色；"clone" = 复刻音色
 */
     fun check(model: String, proto: String, role: String = ""): String? {
         val n = model.trim().lowercase()
         if (n.isBlank()) return null
         val name = model.trim()
 
-        // 造嗓音 / 复刻嗓音这两格，名字必须带自己那个字。别的先不问。
+        // 造音色 / 复刻音色这两格，名字带自己那个字。
         if (role == "design" && !n.contains("design")) {
-            return "「$name」不是音色设计模型，造不出新嗓音。"
+            return "「$name」不是音色设计模型，造不出新音色。"
         }
         if (role == "clone" && !n.contains("clone")) {
-            return "「$name」不是音色克隆模型，复刻不了嗓音。"
+            return "「$name」不是音色克隆模型，复刻不了音色。"
         }
         if (role == "design" || role == "clone") return null
 
         /* 小米这三个口各锁各的，反着填也要拦。 */
         if (proto == "mimo") {
             if (n.contains("design")) {
-                return "「$name」是造嗓音的模型，念不了书。朗读要用 mimo-v2.5-tts。"
+                return "「$name」是造音色的模型，念不了书。朗读要用 mimo-v2.5-tts。"
             }
             if (n.contains("clone")) {
-                return "「$name」是复刻嗓音的模型，念不了书。朗读要用 mimo-v2.5-tts。"
+                return "「$name」是复刻音色的模型，念不了书。朗读要用 mimo-v2.5-tts。"
             }
         }
 
@@ -78,7 +71,7 @@ object Why {
     }
 
     /**
-* 。
+* 把失败原因压成一句人话。
 *
 * @param t     抛出来的东西
 * @param model 这次真正发给对面的模型名，用来指名道姓

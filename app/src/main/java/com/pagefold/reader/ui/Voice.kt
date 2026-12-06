@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -65,16 +68,20 @@ import androidx.compose.ui.unit.sp
 import com.pagefold.reader.App
 import com.pagefold.reader.book.Cue
 import com.pagefold.reader.field.Settings
+import com.pagefold.reader.kit.Paper
 import com.pagefold.reader.kit.PickChip
 import com.pagefold.reader.voice.AutoCast
 import com.pagefold.reader.kit.Btn
 import com.pagefold.reader.kit.BtnKind
+import com.pagefold.reader.kit.IconBtn
 import com.pagefold.reader.kit.LocalSkin
 import com.pagefold.reader.kit.Masthead
 import com.pagefold.reader.kit.Ornament
 import com.pagefold.reader.kit.SealMark
 import com.pagefold.reader.kit.Ruler
 import com.pagefold.reader.kit.Sz
+import com.pagefold.reader.kit.tapHold
+import com.pagefold.reader.voice.Fold
 import com.pagefold.reader.kit.tap
 import com.pagefold.reader.voice.Audition
 import com.pagefold.reader.voice.CloneApi
@@ -90,6 +97,7 @@ import kotlin.math.roundToInt
 val STYLES = listOf("平静", "温和", "严肃", "激昂", "悲伤", "欢快")
 
 /** 音色页。顶上那张卡是现在用的这一副，左右滑——滑到哪一副就是哪一副，不用再点一下「用」。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun VoiceScreen(
     s: Settings,
@@ -103,10 +111,12 @@ fun VoiceScreen(
     var custom by remember { mutableStateOf(app.box.custom()) }
     var msg by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
-    /* 克隆对话框的开关。新建是填一句描述造一副嗓，克隆是拿一段录音复刻。 */
+    /* 克隆对话框的开关。新建是填一句描述造一副音色，克隆是拿一段录音复刻。 */
     var cloning by remember { mutableStateOf(false) }
 
     var refresh by remember { mutableIntStateOf(0) }
+    /** 改过名字之后要重画，光 refresh 不动别名表。 */
+    var aliasTick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf<String?>(null) }
     /** 正在合成哪一副。合成要几秒，这几秒里按钮不能装成「正在播」。 */
     var hearing by remember { mutableStateOf<String?>(null) }
@@ -116,6 +126,21 @@ fun VoiceScreen(
     var expAll by remember { mutableStateOf(false) }
     /** 正在调哪一副（null = 那张纸关着）。 */
     var tuning by remember { mutableStateOf<Voice?>(null) }
+    /** 用户自己分的那些组。 */
+    var folds by remember { mutableStateOf(app.folds.all()) }
+    /** 在勾选（分组模式）。 */
+    var grouping by remember { mutableStateOf(false) }
+    /** 勾上的那几副。 */
+    var picking by remember { mutableStateOf<Set<String>>(emptySet()) }
+    /** 写组名那张纸开着没有。 */
+    var askFold by remember { mutableStateOf(false) }
+    var foldName by remember { mutableStateOf("") }
+    /** 打开看的是哪个组。 */
+    var openFold by remember { mutableStateOf<Set<String>>(emptySet()) }
+    /** 正在改名的那一组。null = 那张纸关着。 */
+    var renaming by remember { mutableStateOf<String?>(null) }
+    /** 等着确认的那一副自造音色。 */
+    var dropAsk by remember { mutableStateOf<Voice?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { /* 试听不随页面销毁，见 Audition */ }
@@ -125,9 +150,11 @@ fun VoiceScreen(
         Catalog.groups(s.engines, custom)
     }
     val pool = remember(groups) { groups.flatMap { it.second } }
+    /* 归了组的音色 id。列表每画一帧都要问一次，在这儿算一遍。 */
+    val foldedIds = remember(folds) { folds.flatMap { it.ids }.toSet() }
 
 
-    /* 「在用哪一副」只有一个答案：先认存下来的名字，认不出就按开着的嗓源给一副。 */
+    /* 「在用哪一副」只有一个答案：先认存下来的名字，认不出就按开着的声源给一副。 */
     val currentName = remember(pool, s.defaultVoice, s.enginesJson) {
         AutoCast.resolve(pool, s.engines, s.defaultVoice, dialog = false)
     }
@@ -142,7 +169,7 @@ fun VoiceScreen(
     val curKnobs = if (curVoice == null) emptyList()
                    else com.pagefold.reader.field.Caps.of(curProto, curModel, curVoice.kind)
 
-    // 没调过这一副，就照全局那套显示 —— 屏幕上看到的必须是「念出来会是什么样」。
+    // 没调过这一副就照全局显示。
     val savedTune = remember(currentId, refresh) {
         if (currentId.isNotEmpty() && app.vtune.has(currentId)) app.vtune.of(currentId)
         else com.pagefold.reader.field.Vt()
@@ -156,6 +183,11 @@ fun VoiceScreen(
         // 存下来的名字可能是空的，而界面已经靠兜底亮着一副；这时也要照样写进去。
         if (v.name == was || v.param == was) return
         app.field.edit { it.copy(defaultVoice = v.name, narratorVoice = v.name) }
+    }
+
+    /* 换名字之后，那句「在用 xxx」也要跟着变。 */
+    val nowShow = remember(currentName, refresh, aliasTick) {
+        com.pagefold.reader.voice.Catalog.shown(currentName, custom)
     }
 
     fun say(v: Voice) {
@@ -263,7 +295,7 @@ fun VoiceScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
 
             item {
                 // 台头两行（主标题 + 一句话），下面跟现状：几副、在用谁；开了多家时再列一行家名。
@@ -281,7 +313,7 @@ fun VoiceScreen(
                     ) {
                         if (pool.isNotEmpty()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${pool.size} 副嗓音", fontSize = 11.sp, color = skin.inkDim)
+                                Text("${pool.size} 副音色", fontSize = 11.sp, color = skin.inkDim)
                                 if (oneLine) {
                                     Spacer(Modifier.width(7.dp))
                                     Text("·", fontSize = 11.sp, color = skin.hair)
@@ -292,7 +324,7 @@ fun VoiceScreen(
                                 Text("·", fontSize = 11.sp, color = skin.hair)
                                 Spacer(Modifier.width(7.dp))
                                 Text(
-                                    "在用 " + currentName.ifBlank { "未设置" },
+                                    "在用 " + nowShow.ifBlank { "未设置" },
                                     fontSize = 11.sp, color = skin.flame,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
@@ -326,7 +358,7 @@ fun VoiceScreen(
                             pageSpacing = 8.dp,
                             modifier = Modifier.fillMaxWidth().height(132.dp)
                         ) { page ->
-                            // 越界保护：pool 在「关一副嗓源」时会变短，
+                            // 越界保护：pool 在「关一副声源」时会变短，
                             // 而 pager 还要再画一帧旧位置 —— 直接 pool[page] 会炸。
                             val v = pool.getOrNull(page) ?: return@HorizontalPager
                             CardVoice(
@@ -383,34 +415,122 @@ fun VoiceScreen(
                     }
                 }
 
-                // 全部音色，按嗓子分节
-                groups.forEach { (name, list) ->
-                    // 标题右边写这一家能给什么，不写「多少副」—— 数字对他没有用。
-                    val eg = s.engines.firstOrNull { it.name == name }
-                    item {
-                        Label(
-                            name,
-                            eg?.let { com.pagefold.reader.field.Caps.brief(it.protocol, it.modelOr()) }.orEmpty()
-                        )
+            /* ── 分组 ── 摆在音色列表前面：分了哪几堆，一眼看见。 */
+            item { Spacer(Modifier.height(16.dp)) }
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Sz.gutter),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "分组", fontSize = Sz.body.sp, color = skin.ink,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (!grouping) {
+                        IconBtn(Icons.Filled.Settings, "编辑分组", { grouping = true }, size = 34.dp)
                     }
-                    item {
-                        Box(Modifier.padding(horizontal = Sz.gutter)) {
-                            Card {
-                                list.forEachIndexed { i, v ->
-                                    if (i > 0) Line()
-                                    VoiceRow(
-                                        v = v,
-                                        on = v.id == currentId,
-                                        playing = Audition.playingId == v.id,
-                                        loading = hearing == v.id,
-                                        engines = s.engines,
-                                        onUse = { pick(v) },
-                                        onSay = { say(v) },
-                                                onTune = { focus(v) },
-                                        onEdit = if (v.builtin) null else ({ editing = v })
-                                    )
-                                }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            if (folds.isEmpty()) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Sz.gutter)) {
+                        Text(
+                            "还没分过。点右上角那颗按钮，勾几副凑一堆。",
+                            fontSize = Sz.micro.sp, color = skin.inkFaint, lineHeight = 17.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+            }
+            folds.forEach { f ->
+                item(key = "fold-" + f.name) {
+                    val inside = pool.filter { it.id in f.ids }
+                    val open = f.name in openFold
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Sz.gutter)) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                                .tap { openFold = if (open) openFold - f.name else openFold + f.name },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(f.name, fontSize = Sz.body.sp, color = skin.ink, maxLines = 1)
+                            Spacer(Modifier.weight(1f))
+                            Text("${inside.size} 副", fontSize = Sz.micro.sp, color = skin.inkFaint)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (open) "˅" else "›", fontSize = Sz.label.sp, color = skin.inkFaint)
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(skin.hairSoft))
+                        if (open) {
+                            inside.forEach { v ->
+                                VoiceRow(
+                                    v = v,
+                                    on = v.id == currentId,
+                                    playing = Audition.playingId == v.id,
+                                    loading = hearing == v.id,
+                                    engines = s.engines,
+                                    tick = grouping,
+                                    checked = v.id in picking,
+                                    onCheck = {
+                                        picking = if (v.id in picking) picking - v.id else picking + v.id
+                                    },
+                                    onUse = { pick(v) },
+                                    onSay = { say(v) },
+                                    onTune = { focus(v) },
+                                    onEdit = { editing = v },
+                                )
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(skin.hairSoft))
                             }
+                            if (inside.isEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text("这一组的音色都不在了。", fontSize = Sz.micro.sp, color = skin.inkFaint)
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            if (inside.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                Row {
+                                    Btn("改个名字", { renaming = f.name }, BtnKind.GHOST, Modifier.weight(1f))
+                                    Spacer(Modifier.width(8.dp))
+                                    Btn("解散这个组", {
+                                        folds = app.folds.dissolve(f.name)
+                                        openFold = openFold - f.name
+                                        msg = "「${f.name}」散了，音色都还在"
+                                    }, BtnKind.GHOST, Modifier.weight(1f))
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
+                    }
+                }
+            }
+                        // 全部音色，按音色分节。归了组的不在这里重复摆。
+                val folded = foldedIds
+                groups.forEach { (name, list) ->
+                    val shown = list.filterNot { it.id in folded }
+                    if (shown.isEmpty()) return@forEach
+                    // 标题右边写这一家能给什么，不写「多少副」—— 数字对他没有用。
+                    item { Label(name) }
+                    /* 一行一项进懒加载。一整家几十副塞进一个 item，滚起来是一帧画完几十行。 */
+                    items(shown, key = { "v-" + it.id }) { v ->
+                        Column(Modifier.fillMaxWidth().padding(horizontal = Sz.gutter)) {
+                            VoiceRow(
+                                v = v,
+                                on = v.id == currentId,
+                                playing = Audition.playingId == v.id,
+                                loading = hearing == v.id,
+                                engines = s.engines,
+                                tick = grouping,
+                                checked = v.id in picking,
+                                onCheck = {
+                                    picking = if (v.id in picking) picking - v.id else picking + v.id
+                                },
+                                onUse = { pick(v) },
+                                onSay = { say(v) },
+                                onTune = { focus(v) },
+                                onEdit = { editing = v },
+                                onHold = if (!v.builtin && v.engine == "mimo") ({ dropAsk = v }) else null,
+                            )
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(skin.hairSoft))
                         }
                     }
                 }
@@ -491,6 +611,7 @@ modifier = Modifier.fillMaxWidth()
 }
 }
 
+
 if (creating) {
 NewVoice(
 s = s,
@@ -508,6 +629,69 @@ scope.launch { runCatching { list.animateScrollToItem(0) } }
 )
 }
 
+if (askFold) {
+FoldSheet(
+folds = folds.map { it.name },
+name = foldName,
+count = picking.size,
+onName = { foldName = it },
+onClose = { askFold = false },
+onOk = { pick ->
+    /* 名字已经是某个组的，就并进那一组。只有新名字才去重。 */
+    val key = pick.trim()
+    val v = if (folds.any { it.name == key }) key
+    else com.pagefold.reader.book.freeLabel(key, folds.map { it.name })
+    folds = app.folds.put(v, picking)
+    askFold = false
+    grouping = false
+    picking = emptySet()
+    msg = "放进了「$v」"
+},
+)
+}
+
+/* 改一个组的名。只换显示，一副音色都不动。 */
+renaming?.let { old ->
+    var nn by remember(old) { mutableStateOf(old) }
+    Paper(title = "改个名字", onClose = { renaming = null }, maxFraction = 0.5f) {
+        Field(nn, "组名", 0) { nn = it.take(10) }
+        Spacer(Modifier.height(12.dp))
+        Btn(
+            "改成「${com.pagefold.reader.book.freeLabel(nn.trim(), folds.filter { it.name != old }.map { it.name })}」",
+            {
+                val used = folds.filter { it.name != old }.map { it.name }
+                val v = com.pagefold.reader.book.freeLabel(nn.trim().take(10), used)
+                folds = app.folds.save(folds.map { if (it.name == old) it.copy(name = v) else it })
+                if (old in openFold) openFold = openFold - old + v
+                renaming = null
+            },
+            BtnKind.PRIMARY,
+            Modifier.fillMaxWidth(),
+            enabled = nn.isNotBlank(),
+        )
+    }
+}
+
+dropAsk?.let { v ->
+ConfirmSheet(
+title = "删掉「${v.title()}」？",
+body = "这副是自造的，删了就没了。用过它的角色要重新挑一副。",
+ok = "删掉",
+kind = BtnKind.DANGER,
+onOk = {
+app.box.remove(v.id)
+app.vtune.drop(v.id)
+folds = app.folds.forget(v.id)
+custom = app.box.custom()
+dropAsk = null
+picking = picking - v.id
+refresh++
+msg = "删掉了「${v.title()}」"
+},
+onClose = { dropAsk = null },
+)
+}
+
 editing?.let { v ->
 EditVoice(
 app = app,
@@ -517,7 +701,8 @@ onDone = { nv, gone ->
 custom = app.box.custom()
 refresh++
 editing = null
-msg = if (gone) "已删掉「${v.name}」" else "改好了"
+aliasTick++
+msg = if (gone) "删掉了「${v.title()}」" else "改好了"
 }
 )
 }
@@ -576,6 +761,29 @@ refresh++
 )
 }
 
+        /* 编辑分组时这一条贴底：勾选在下面的长列表里，动作不能跟着跑到顶上去。 */
+        if (grouping) {
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(skin.surface)
+                    .padding(horizontal = Sz.gutter, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("勾了 ${picking.size} 副", fontSize = 11.sp, color = skin.inkDim)
+                Spacer(Modifier.width(10.dp))
+                Btn(
+                    "放进组",
+                    { foldName = ""; askFold = true },
+                    BtnKind.PRIMARY,
+                    Modifier.weight(1f),
+                    enabled = picking.isNotEmpty(),
+                )
+                Spacer(Modifier.width(8.dp))
+                Btn("取消", { grouping = false; picking = emptySet() }, BtnKind.GHOST)
+            }
+        }
+
 (busy ?: msg)?.let { Toast(it) { if (busy == null) msg = null } }
 }
 }
@@ -596,28 +804,6 @@ private fun decode(bytes: ByteArray): String {
     return runCatching {
         String(bytes, java.nio.charset.Charset.forName("GBK"))
     }.getOrDefault("")
-}
-
-/** 一排点。多了就两边淡出。 */
-@Composable
-private fun Dots(count: Int, at: Int, color: Color, dim: Color) {
-    if (count <= 1) return
-    val span = 9
-    val from = (at - span / 2).coerceIn(0, (count - span).coerceAtLeast(0))
-    val to = (from + span).coerceAtMost(count)
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center
-    ) {
-        for (i in from until to) {
-            val on = i == at
-            Box(
-                Modifier.padding(horizontal = 2.5.dp).size(if (on) 5.dp else 4.dp)
-                    .clip(CircleShape)
-                    .background(if (on) color else dim)
-            )
-        }
-    }
 }
 
 internal fun openTtsSettings(ctx: Context): Boolean {
@@ -656,7 +842,7 @@ internal fun openTtsSettings(ctx: Context): Boolean {
     return false
 }
 
-/** 现在开着哪几路嗓源，一行写完。没开就空串。 */
+/** 现在开着哪几路声源，一行写完。没开就空串。 */
 private fun enginesOn(s: Settings): List<String> =
     s.engines.filter { it.on }.map {
         when (it.src) {
@@ -671,12 +857,11 @@ private fun enginesOn(s: Settings): List<String> =
 *
 * @return 可以直接用的名字：要么原样，要么带一个序号后缀
 */
-internal fun freeName(app: App, want: String, skipId: String = ""): String {
+internal fun freeAlias(app: App, want: String, skipId: String = ""): String {
     val w = want.trim().ifBlank { "没名字" }
-    val taken = buildSet {
-        addAll(app.box.custom().filter { it.id != skipId }.map { it.name })
-        addAll(com.pagefold.reader.voice.Catalog.MIMO.map { it.name })
-    }
+    val taken = com.pagefold.reader.voice.Catalog.all(app.box.custom())
+        .filter { it.id != skipId }
+        .map { it.title() }.toSet()
     if (w !in taken) return w
     var i = 2
     while (true) {
@@ -687,7 +872,7 @@ internal fun freeName(app: App, want: String, skipId: String = ""): String {
 }
 
 /**
-* 这副音色属于哪个嗓源，显示嗓源名。
+* 这副音色属于哪个声源，显示声源名。
 *
 * @param engines 现在的声源表；查不到 id 才退回 kind 上的老名字
 */
@@ -700,7 +885,7 @@ private fun nameOf(engine: String, engines: List<com.pagefold.reader.field.Engin
     }
 }
 
-/** 这副音色的类型。三者行为完全不同，必须写在脸上：造   每次念书都按那句描述重新生成，两次出来不完全一样复刻 声纹已经锁住。 */
+/** 这副音色的类型：造 / 复刻，行为不同，写在脸上。 */
 private fun kindTag(v: Voice, engines: List<com.pagefold.reader.field.EngineCfg>): String = when {
     v.builtin -> ""
     v.kind == "design" -> "造"
@@ -769,7 +954,7 @@ private fun CardVoice(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                v.name, fontSize = 23.sp,
+                v.title(), fontSize = 23.sp,
                 color = if (on) s.flame else s.ink,
                 fontWeight = FontWeight.Medium, fontFamily = s.titleFont,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -883,20 +1068,38 @@ private fun VoiceRow(
     onSay: () -> Unit,
     onTune: () -> Unit,
     onEdit: (() -> Unit)?,
+    /** 这一屏在勾人：左边多一个勾。 */
+    tick: Boolean = false,
+    checked: Boolean = false,
+    onCheck: () -> Unit = {},
+    /** 长按。自造的那几副拿它删。 */
+    onHold: (() -> Unit)? = null,
 ) {
     val s = LocalSkin.current
     val tag = kindTag(v, engines)
-    val from = nameOf(v.engine, engines)
     Row(
         Modifier.fillMaxWidth()
-            .tap { onUse() }
+            .then(
+                if (onHold != null) Modifier.tapHold({ if (tick) onCheck() else onUse() }, onHold)
+                else Modifier.tap { if (tick) onCheck() else onUse() }
+            )
             .padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (tick) {
+            Box(
+                Modifier.padding(end = 10.dp).size(16.dp).clip(RoundedCornerShape(4.dp))
+                    .background(if (checked) s.flame else Color.Transparent)
+                    .border(1.dp, if (checked) s.flame else s.hairSoft, RoundedCornerShape(4.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (checked) Text("✓", fontSize = 10.sp, color = s.onFlame)
+            }
+        }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    v.name, fontSize = 14.sp,
+                    v.title(), fontSize = 14.sp,
                     color = if (on) s.flame else s.ink,
                     fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -917,8 +1120,7 @@ private fun VoiceRow(
                     Text("在用", fontSize = 9.sp, color = s.flame)
                 }
             }
-            /* 第二行：家里 + 描述。家名必须在这儿出现一次 —— 上面那一行已经挤不下了，而「这副是谁家的」是用户要换一家重做时唯一的线索。 */
-            val sub = listOf(from, v.desc).filter { it.isNotBlank() }.joinToString(" ")
+            val sub = v.desc
             if (sub.isNotBlank()) {
                 Spacer(Modifier.height(1.dp))
                 Text(
@@ -970,10 +1172,61 @@ private fun VoiceRow(
 
 // ─────────────────────────────────────────────────────────────
 // ─────────────────────────────────────────────────────────────
+// 分组：把几副音色收进一个组，组名自己写
+// ─────────────────────────────────────────────────────────────
+
+/** 把勾上的那几副放进一个组。写新名字，或者点一个已有的组。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun FoldSheet(
+    folds: List<String>,
+    name: String,
+    count: Int,
+    onName: (String) -> Unit,
+    onClose: () -> Unit,
+    onOk: (String) -> Unit,
+) {
+    val s = LocalSkin.current
+    val key = name.trim()
+    /* 写的是已有的组名，就是并进那一组；只有新名字才去重。 */
+    val merges = key.isNotEmpty() && key in folds
+    val landed = if (merges) key else com.pagefold.reader.book.freeLabel(key, folds)
+
+    Paper(title = "放进哪一组", onClose = onClose, maxFraction = 0.62f) {
+        Field(name, "组名，随便写", 0) { onName(it.take(10)) }
+        if (folds.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text("或者放进已有的", fontSize = 11.sp, color = s.inkFaint)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                folds.forEach { f ->
+                    PickChip(f, key == f, {
+                        onName(f)
+                        onOk(f)
+                    })
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Btn(
+            if (merges) "把这 $count 副并进「$landed」" else "把这 $count 副放进「$landed」",
+            { onOk(key) },
+            BtnKind.PRIMARY,
+            Modifier.fillMaxWidth(),
+            enabled = key.isNotEmpty(),
+        )
+    }
+}
+
+// ─────────────────────────────────────────────────────────────
 // 编辑一副自建音色：改名、改那句话、删掉
 // ─────────────────────────────────────────────────────────────
 
-/** 一副自建音色，点开能改什么，取决于它是怎么来的。 */
+/** 一副音色。名字谁都能改；描述只有现造的那种能改。 */
 @Composable
 private fun EditVoice(
     app: App,
@@ -984,39 +1237,18 @@ private fun EditVoice(
 ) {
     val skin = LocalSkin.current
     val ctx = LocalContext.current
-    var name by remember(v.id) { mutableStateOf(v.name) }
+    var name by remember(v.id) { mutableStateOf(v.title()) }
     var body by remember(v.id) { mutableStateOf(v.param) }
     var hint by remember(v.id) { mutableStateOf<String?>(null) }
     var asking by remember(v.id) { mutableStateOf(false) }
 
-    val shaper = v.kind == "design"
+    val shaper = v.kind == "design" && !v.builtin
 
-    Overlay(onClose) {
-        Column(
-            Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    v.name, fontSize = 17.sp, color = skin.ink,
-                    fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    "取消", fontSize = 12.sp, color = skin.inkFaint,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .tap { onClose() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
+    Paper(title = v.title(), onClose = onClose, maxFraction = 0.86f) {
+        Column(Modifier.fillMaxWidth()) {
             Text("名字", fontSize = 11.sp, color = skin.inkFaint)
             Spacer(Modifier.height(5.dp))
-            Field(value = name, onChange = { name = it.take(12) }, placeholder = "沈砚")
+            Field(value = name, onChange = { name = it.take(12) }, placeholder = v.name)
 
             if (shaper) {
                 Spacer(Modifier.height(12.dp))
@@ -1027,23 +1259,6 @@ private fun EditVoice(
                     onChange = { body = it.take(180) },
                     placeholder = "三十多岁的男声，偏低，说话慢，尾音有点哑",
                     minHeight = 84.dp
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "改一个字，声音就跟着变。",
-                    fontSize = 11.sp, color = skin.inkFaint, lineHeight = 16.sp
-                )
-            } else if (v.kind == "clone") {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "这副是从录音复刻的，声音已经锁在那段录音上了。要换声音，得拿另一段重新克隆。",
-                    fontSize = 11.sp, color = skin.inkFaint, lineHeight = 16.sp
-                )
-            } else {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "这副用的是对面现成的「${v.param}」。声音在那边，这儿只改名字。",
-                    fontSize = 11.sp, color = skin.inkFaint, lineHeight = 16.sp
                 )
             }
 
@@ -1062,23 +1277,20 @@ private fun EditVoice(
                         if (want.isBlank()) { hint = "名字不能空着"; return@Btn }
                         if (shaper && body.isBlank()) { hint = "音色描述不能空着"; return@Btn }
 
-                        /* 名字改了，选中的那一格也得跟着改。 */
-                        val now = freeName(app, want, skipId = v.id)
-                        val fixed = v.copy(
-                            name = now,
-                            param = if (shaper) body.trim() else v.param,
-                            desc = if (shaper) body.trim().take(24) else v.desc,
-                        )
-                        app.box.save(app.box.custom().map { if (it.id == v.id) fixed else it })
+                        /* 名字进改名表，不碰 name 本身。改回出厂那个就等于没改过。 */
+                        val got = freeAlias(app, want, skipId = v.id)
+                        app.aliases.put(v.id, if (got == v.name) "" else got)
+                        var fixed = v.copy(alias = if (got == v.name) "" else got)
 
-                        val st = app.field.now
-                        if (st.defaultVoice == v.name || st.narratorVoice == v.name) {
-                            app.field.edit {
-                                it.copy(
-                                    defaultVoice = if (it.defaultVoice == v.name) now else it.defaultVoice,
-                                    narratorVoice = if (it.narratorVoice == v.name) now else it.narratorVoice,
-                                )
-                            }
+                        if (shaper && body.trim() != v.param) {
+                            fixed = fixed.copy(
+                                param = body.trim(),
+                                desc = body.trim().take(24),
+                                alias = "",
+                            )
+                            app.box.save(app.box.custom().map { if (it.id == v.id) fixed.copy(alias = "") else it })
+                            app.aliases.forget(v.id)
+                            fixed = fixed.copy(alias = "")
                         }
                         onDone(fixed, false)
                     },
@@ -1086,44 +1298,46 @@ private fun EditVoice(
                 )
             }
 
-            // 删除单独一格，缩在最下面，还得多走一步。
-            Spacer(Modifier.height(18.dp))
-            Line()
-            Spacer(Modifier.height(12.dp))
-            if (!asking) {
-                Text(
-                    "删掉这副",
-                    fontSize = 12.sp, color = skin.bad,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .tap { asking = true }
-                        .padding(horizontal = 2.dp, vertical = 6.dp)
-                )
-            } else {
-                Text(
-                    if (v.kind == "clone") "删掉之后，本机存的录音样本也一起清掉。" else "删掉就没了，重做还得再写一遍。",
-                    fontSize = 11.sp, color = skin.inkDim, lineHeight = 16.sp
-                )
-                Spacer(Modifier.height(9.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Btn("算了", { asking = false }, BtnKind.GHOST, modifier = Modifier.weight(1f))
-                    Btn(
-                        "删掉",
-                        {
-                            // 复刻的那副，样本留在 files/clones 里。只删音色不删样本，
-                            // 盘上会攒一堆再也用不到的录音 —— 那玩意儿一段就几兆。
-                            if (v.kind == "clone") runCatching { CloneStore.drop(ctx, v.param) }
-                            app.box.remove(v.id)
-
-                            val st = app.field.now
-                            if (st.defaultVoice == v.name) {
-                                app.field.edit { it.copy(defaultVoice = "", narratorVoice = "") }
-                            }
-                            onDone(null, true)
-                        },
-                        BtnKind.DANGER,
-                        modifier = Modifier.weight(1f)
+            /* 内置的不给删：可以再建一副同名的，但出厂那几副永远在。 */
+            if (!v.builtin) {
+                Spacer(Modifier.height(18.dp))
+                Line()
+                Spacer(Modifier.height(12.dp))
+                if (!asking) {
+                    Text(
+                        "删掉这副",
+                        fontSize = 12.sp, color = skin.bad,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .tap { asking = true }
+                            .padding(horizontal = 2.dp, vertical = 6.dp)
                     )
+                } else {
+                    Text(
+                        if (v.kind == "clone") "删掉之后，本机存的录音样本也一起清掉。" else "删掉就没了，重做还得再写一遍。",
+                        fontSize = 11.sp, color = skin.inkDim, lineHeight = 16.sp
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Btn("算了", { asking = false }, BtnKind.GHOST, modifier = Modifier.weight(1f))
+                        Btn(
+                            "删掉",
+                            {
+                                // 复刻的那副，样本留在 files/clones 里。只删音色不删样本，盘上会攒下再也用不到的录音，一段几兆。
+                                if (v.kind == "clone") runCatching { CloneStore.drop(ctx, v.param) }
+                                app.box.remove(v.id)
+                                app.aliases.forget(v.id)
+
+                                val st = app.field.now
+                                if (st.defaultVoice == v.name) {
+                                    app.field.edit { it.copy(defaultVoice = "", narratorVoice = "") }
+                                }
+                                onDone(null, true)
+                            },
+                            BtnKind.DANGER,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -1131,7 +1345,7 @@ private fun EditVoice(
 }
 
 // ─────────────────────────────────────────────────────────────
-// 造一副嗓：一屏填完，建成再说
+// 造一副音色：一屏填完，建成再说
 // ─────────────────────────────────────────────────────────────
 
 @Composable
@@ -1150,28 +1364,8 @@ private fun NewVoice(
     var busy by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
 
-    Overlay(onClose) {
-        Column(
-            Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "造一副嗓", fontSize = 17.sp, color = skin.ink,
-                    fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "取消", fontSize = 12.sp, color = skin.inkFaint,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .tap { onClose() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
+    Paper(title = "造一副音色", onClose = onClose, maxFraction = 0.86f) {
+        Column(Modifier.fillMaxWidth()) {
             Text("名字", fontSize = 11.sp, color = skin.inkFaint)
             Spacer(Modifier.height(5.dp))
             Field(value = name, onChange = { name = it.take(12) }, placeholder = "沈砚")
@@ -1211,13 +1405,13 @@ private fun NewVoice(
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                "这句话就是嗓音本身。改一个字，声音就跟着变。",
+                "这句话就是音色本身。改一个字，声音就跟着变。",
                 fontSize = 11.sp, color = skin.inkFaint, lineHeight = 16.sp
             )
             Spacer(Modifier.height(5.dp))
-            /* 这一句必须写。造出来的不是一副固定的嗓子 —— 每次念书都是拿这句话现生成，服务端那边不存任何东西，两次出来不完全一样。 */
+            /* 这一句要写。造出来的不是固定音色，每次念书按这句话现生成。 */
             Text(
-                "每次念书都按这句话重新生成，两次未必一模一样。要固定的嗓子，用「克隆一段」。",
+                "每次念书都按这句话重新生成，两次未必一模一样。要固定的音色，用「克隆一段」。",
                 fontSize = 11.sp, color = skin.inkFaint, lineHeight = 16.sp
             )
 
@@ -1245,7 +1439,7 @@ private fun NewVoice(
                         scope.launch {
                             val v = Voice(
                                 id = "u_" + System.currentTimeMillis().toString(36),
-                                name = freeName(app, name),
+                                name = freeAlias(app, name),
                                 kind = "design",
                                 engine = "mimo",
                                 param = desc,
@@ -1254,7 +1448,7 @@ private fun NewVoice(
                             )
                             // 先落盘。念不出来是引擎的事，不是你填错。
                             val ok = withContext(Dispatchers.IO) {
-                                runCatching { app.synth.make(s, v, "这一句，试试嗓音。", null) }.isSuccess
+                                runCatching { app.synth.make(s, v, "这一句，试试音色。", null) }.isSuccess
                             }
                             busy = false
                             onDone(v, !ok)
@@ -1441,7 +1635,7 @@ internal fun TuneRows(
             it == com.pagefold.reader.field.Knob.CLEAR
     }
     if (fxKnobs.isNotEmpty()) {
-        Text("嗓子的质地", fontSize = 13.sp, color = s.ink, fontWeight = FontWeight.Medium,
+        Text("音色的质地", fontSize = 13.sp, color = s.ink, fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
         Card {
             Column(Modifier.padding(vertical = 2.dp)) {
@@ -1643,38 +1837,13 @@ private fun VoiceTuneSheet(
         }
     }
 
-    Overlay(onClose) {
-        Column(
-            Modifier.fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        v.name, fontSize = 17.sp, color = skin.ink,
-                        fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        listOf(nameOf(v.engine, s.engines), v.desc)
-                            .filter { it.isNotBlank() }.joinToString(" "),
-                        fontSize = 10.sp, color = skin.inkFaint,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    "收起", fontSize = 12.sp, color = skin.inkFaint,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .tap { onClose() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-
+    Paper(
+        title = v.title(),
+        sub = listOf(nameOf(v.engine, s.engines), v.desc).filter { it.isNotBlank() }.joinToString(" "),
+        onClose = onClose,
+        maxFraction = 0.80f,
+    ) {
+        Column(Modifier.fillMaxWidth()) {
             if (knobs.isEmpty()) {
                 Text(
                     com.pagefold.reader.field.Caps.why(proto, model, v.kind),

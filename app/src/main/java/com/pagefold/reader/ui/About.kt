@@ -254,7 +254,8 @@ private fun LinkCard(mark: String, title: String, url: String) {
     }
 }
 
-/** 正文一段：首行缩两格，跟书里的排法一致。 */@Composable
+/** 正文一段：首行缩两格，跟书里的排法一致。 */
+@Composable
 private fun Body(text: String) {
     val s = LocalSkin.current
     Text(

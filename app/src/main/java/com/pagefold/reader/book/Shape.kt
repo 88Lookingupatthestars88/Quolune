@@ -1,7 +1,7 @@
 package com.pagefold.reader.book
 
 /**
-* 一本书的写法。数人之前先量一遍，判据按这个分档走 ——白描靠段首主语，剧本靠冒号，传统网文靠引导语，长篇噪声多要收紧。
+ * 一本书的写法。数人之前先量一遍，判据按这个分档走。
 *
 * @param n       全书字数
 * @param lead    引号前有「名字 + 说话动词」的比例（引导语在前）
@@ -52,7 +52,7 @@ data class Shape(
 
         private const val OPEN_Q = "\u201c\u300c\u300e\u0022"
 
-        /** 量这本书：数一段对白的引导语落在哪儿 —— 在引号前面（传统）、在引号后面（倒装）、只有「名字：」（剧本）、或者压根没有（白描）。 */
+        /** 量这本书：对白引导语落在引号前面、后面、只有「名字：」、或者没有。 */
         fun of(text: String): Shape {
             val n = text.length
             if (n < 200) return Shape(n = n)

@@ -23,14 +23,14 @@ import android.os.PowerManager
 import com.pagefold.reader.App
 import com.pagefold.reader.Main
 import com.pagefold.reader.R
-import com.pagefold.reader.book.Cue
+import com.pagefold.reader.book.Block
 import com.pagefold.reader.book.Line
+import com.pagefold.reader.book.Sentences
 import com.pagefold.reader.book.blockAt
 import com.pagefold.reader.book.blocksOf
-import com.pagefold.reader.book.Reading
-import com.pagefold.reader.book.Sentences
+import com.pagefold.reader.book.trimTo
+import com.pagefold.reader.field.Caps
 import com.pagefold.reader.field.Settings
-import com.pagefold.reader.voice.Catalog
 import com.pagefold.reader.voice.Clip
 import com.pagefold.reader.voice.Join
 import com.pagefold.reader.voice.Voice
@@ -50,8 +50,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -59,7 +57,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
-/** 一本书的朗读源。为什么不直接塞一个 List<List<Line>>：1550 章的书分完句能有几十万条，一次全建出来就是几百兆。 */
+/** 一本书的朗读源。整本的句子不进内存，要哪章给哪章。 */
 class Feed(
     val book: String,
     /** 书架上那一本的 id。通知点回来时靠它认领是哪一本。 */
@@ -83,7 +81,6 @@ data class PlayState(
     val current: String = "",
     val error: String? = null,
     val chapter: Int = 0,
-    val cachedOnly: Boolean = false,
     /** 当前这句在本章正文里的字符区间。界面拿去高亮。 */
     val srcStart: Int = -1,
     val srcEnd: Int = -1,
@@ -91,19 +88,18 @@ data class PlayState(
     val sleepLeft: Int = 0,
     /** 这一轮念的是哪本书。界面拿它认领高亮，念别人的书就别在自己身上画。 */
     val book: String = "",
+    /** 这一场的念速。界面与通知都照这个显示，100 = 原速。 */
+    val rate: Int = 100,
 )
 
 /** 朗读播放器。边播边攒：正在放第 i 块，后台按「先备多少字」在合成后面的块。 */
 class BookPlayer : Service() {
 
     companion object {
-        /** 相邻两块语气抹平的系数。太小跟不上换人，太大等于不平。 */
-        private const val SMOOTH = 0.6f
-
         /** 组里还只有一块时，最多等下一块这么久。 */
         private const val JOIN_WAIT = 220L
 
-        /** 同一副嗓子接着念时补的那一点空。 */
+        /** 同一副音色接着念时补的那一点空。 */
         private const val BREATH = 50L
 
         const val CH = "reading"
@@ -114,8 +110,8 @@ class BookPlayer : Service() {
         const val ACTION_PREV = "com.pagefold.reader.PREV_CH"
         const val ACTION_RATE = "com.pagefold.reader.RATE"
 
-        /** 通知上直接点的那几档念速。100 = 原速。 */
-        private val RATES = intArrayOf(75, 100, 125, 150, 175, 200)
+        /** 通知上那几档念速。与书里那张选速纸同一套，100 = 原速。 */
+        private val RATES = Caps.SPEEDS
 
         const val EXTRA_RATE = "rate"
         const val EXTRA_STOP = "stop"
@@ -155,7 +151,7 @@ class BookPlayer : Service() {
             state.value = state.value.copy(error = msg)
         }
 
-        /** 清掉状态里那句话。错误条四秒自己走，这个字段不清，回这一页会再贴一次。 */
+        /** 清掉错误条那句话。不清，回这一页会重贴。 */
         fun forget() {
             val cur = state.value
             if (cur.error != null) state.value = cur.copy(error = null)
@@ -209,7 +205,7 @@ class BookPlayer : Service() {
 
     private val job = SupervisorJob()
 
-    /** 兜住「谁都没接住」的异常。合成线程里有一处没包 runCatching 的调用炸了（取嗓子、段落判定、写账本），异常会直冲默认处理器。 */
+    /** 兜住合成线程里没接的异常。 */
     private val guard = CoroutineExceptionHandler { _, e ->
         /* 取消不是崩溃。换书、换章、点停止都会 cancel 掉这一场，正在 await 的地方会抛 CancellationException。 */
         if (e is CancellationException) return@CoroutineExceptionHandler
@@ -250,10 +246,6 @@ class BookPlayer : Service() {
 
     /** 被电话或者别的声音打断过。断了就别自己回来。 */
     private var resumeOnGain = false
-    private var cacheOnly = false
-
-    /** 备货的终点章。−1 = 按「往后先备几章」自己算。 */
-    @Volatile private var prepEnd = -1
     @Volatile private var bookRate = 100
 
 
@@ -286,13 +278,30 @@ class BookPlayer : Service() {
     override fun onCreate() {
         super.onCreate()
         holder = this
-        /* 通知通道必须先于一切建好。 */
+        /* 通知通道先于其它一切建好。 */
         ensureChannel()
         ensureMedia()
         runCatching {
             registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         }
+        watchSleep()
         pending?.let { val act = it; pending = null; act(this) }
+    }
+
+    /**
+     * 睡眠定时到点就掐断，不等这一块念完。
+     * 一轮 250 毫秒，到点最多晚这么久。
+     */
+    private fun watchSleep() {
+        scope.launch {
+            while (isActive) {
+                delay(250)
+                if (!Sleep.fired()) continue
+                Sleep.stop()
+                state.value = state.value.copy(sleepLeft = 0)
+                if (state.value.playing) pauseNow()
+            }
+        }
     }
 
     /** 保证通知通道存在。只在「没有」的时候建。 */
@@ -556,8 +565,10 @@ class BookPlayer : Service() {
         full.setOnClickPendingIntent(R.id.nf_next, pi(ACTION_NEXT))
         full.setOnClickPendingIntent(R.id.nf_close, pi(ACTION_STOP))
 
-        /* 五档一字排开，点哪个是哪个。当前那档朱红实底、字取纸色。 */
-        val slots = intArrayOf(R.id.nf_r1, R.id.nf_r2, R.id.nf_r3, R.id.nf_r4, R.id.nf_r5)
+        /* 七档一字排开，点哪个是哪个。当前那档朱红实底、字取纸色。 */
+        val slots = intArrayOf(
+            R.id.nf_r1, R.id.nf_r2, R.id.nf_r3, R.id.nf_r4, R.id.nf_r5, R.id.nf_r6, R.id.nf_r7,
+        )
         for ((i, id) in slots.withIndex()) {
             val r = RATES[i]
             full.setTextViewText(id, rateText(r))
@@ -571,8 +582,8 @@ class BookPlayer : Service() {
 
         /*
          * 锁屏那一份不能靠自绘：MIUI 只给锁屏几个行高，底下那排按键正好被裁掉。
-         * 所以主通知挂 MediaStyle —— 锁屏与快捷设置的媒体区由系统画，三个键一定在；
-         * 下拉栏仍是自绘纸卡，因为 customContentView 的优先级高于样式。
+          * 主通知挂 MediaStyle：锁屏与快捷设置的媒体区由系统画。
+          * 下拉栏是自绘纸卡。
          */
         return Notification.Builder(this, CH)
             .setSmallIcon(R.drawable.ic_stat_blank)
@@ -684,10 +695,7 @@ class BookPlayer : Service() {
         from: Int,
         s: Settings,
         all: List<Voice>,
-        cacheOnlyMode: Boolean = false,
         tune: String = "",
-        /** 只合成不播时，备到这一章为止。−1 = 按「往后先备几章」自己算。 */
-        stopCh: Int = -1,
     ) {
         gen++
         tuneJson = tune
@@ -696,13 +704,12 @@ class BookPlayer : Service() {
         curCh = chapter.coerceIn(0, (f.count - 1).coerceAtLeast(0))
         settings = s
         voices = all
-        cacheOnly = cacheOnlyMode
-        prepEnd = stopCh
         bookRate = when {
             f.rate in 50..300 -> f.rate
             s.rate in 50..300 -> s.rate
             else -> 100
         }
+        state.value = state.value.copy(rate = bookRate)
         paused = false
         /* 换了书才重算「听几章」；同一本里跳章不动它。 */
         if (stopFor != f.id) {
@@ -717,11 +724,11 @@ class BookPlayer : Service() {
         runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null
-        // 一副嗓子都没开就别往下走了。硬拿写死的名字去念，只会静悄悄失败。
+        // 一副音色都没开就别往下走了。硬拿写死的名字去念，只会静悄悄失败。
         if (voices.isEmpty()) {
             state.value = state.value.copy(
                 playing = false, loading = false,
-                error = "一副嗓音都没开。去定音里开一路声源，再来开讲。"
+                error = "还没开音色。去定音里开一路声源。"
             )
             /* 上一场的通知还挂着，它的键指向已经散掉的那一场。 */
             runCatching { stopForeground(true) }
@@ -733,7 +740,7 @@ class BookPlayer : Service() {
         cutAt = -1
         // 备货跑完会撤掉通知；开讲前重新挂前台，不然锁屏就停。
         askFocus()
-        if (!cacheOnlyMode) goForeground()
+        goForeground()
         loop = scope.launch {
             runCatching { run(my, curCh, from.coerceAtLeast(0), cut) }.onFailure { e ->
                 /* 取消不是崩溃，也不是「断了」。 */
@@ -748,15 +755,20 @@ class BookPlayer : Service() {
         }
     }
 
-    /** 换倍速。正在念的这一块也立刻跟着变，不用等下一块。 */
+    /** 换倍速。正在念的这一块也立刻跟着变，不用等下一块。写回书架，书里那张纸跟这一处同一份。 */
     fun setRate(r: Int) {
         val v = r.coerceIn(50, 300)
         bookRate = v
         feed?.rate = v
+        state.value = state.value.copy(rate = v)
         val p = player
         if (p != null) runCatching { applyRate(p, curExtra) }
         syncMedia()
         postNote()
+        val bid = feed?.id
+        if (!bid.isNullOrBlank()) {
+            runCatching { (applicationContext as App).shelf.setRate(bid, v) }
+        }
     }
 
     /** 这一块自己那份语速增减，百分比。由块的语气定。 */
@@ -766,7 +778,7 @@ class BookPlayer : Service() {
     private var topSpeed = 3f
 
     /**
-     * 设这一块的播放速度。设不上去的机型不抛异常，只是不改，所以设完读回来比一比，
+      * 设这一块的播放速度。设完读回来比一比，设不上去就不改。
      * 不对就往下退，退到原速。这件事不往界面上报。
      */
     private fun applyRate(mp: MediaPlayer, extra: Int = 0) {
@@ -837,7 +849,7 @@ class BookPlayer : Service() {
         runCatching { player?.takeIf { it.isPlaying }?.pause() }
         state.value = state.value.copy(playing = false)
         updateNote()
-        // 暂停这一下必须落档：睡眠定时就是走这条路停的。
+        // 暂停这一下落档。睡眠定时走这条路停。
         savePos(force = true)
     }
 
@@ -886,7 +898,7 @@ class BookPlayer : Service() {
             if (at == null) return@launch
             val line = lines.indexOfLast { it.srcStart <= at.srcStart }.coerceAtLeast(0)
             cutAt = at.srcStart
-            play(f, ch, line, settings, voices, cacheOnly)
+            play(f, ch, line, settings, voices)
         }
     }
 
@@ -898,13 +910,6 @@ class BookPlayer : Service() {
         runCatching { player?.stop(); player?.release() }
         player = null
         state.value = PlayState()
-    }
-
-    fun jumpChapter(delta: Int) {
-        val f = feed ?: return
-        cutAt = -1
-        val target = (curCh + delta).coerceIn(0, (f.count - 1).coerceAtLeast(0))
-        play(f, target, 0, settings, voices, cacheOnly)
     }
 
     /** 上一句 / 下一句。基准是现在这一句；暂停着按只挪位置，不出声。 */
@@ -960,7 +965,7 @@ class BookPlayer : Service() {
 
             val line = lines.indexOfLast { it.srcStart <= want.srcStart }.coerceAtLeast(0)
             cutAt = want.srcStart
-            play(f, c, line, settings, voices, cacheOnly)
+            play(f, c, line, settings, voices)
         }
     }
 
@@ -972,7 +977,7 @@ class BookPlayer : Service() {
 
     /**
      * 把 [lines] 第 [at] 行从章内第 [from] 个字处截断，后面的行原样保留。
-     * 越界、已经贴到行首都不切 —— 宁可从行首念，也不要抛。
+     * 越界或已经贴行首就不切，从行首念。
      */
     private fun cutFirst(lines: List<Line>, at: Int, from: Int): List<Line> {
         if (lines.isEmpty()) return lines
@@ -1022,7 +1027,6 @@ class BookPlayer : Service() {
         var at = from
         var note = "已停"
         var whole = false
-        var cached = 0
 
         while (my == gen && c < f.count) {
             val lines = withContext(Dispatchers.IO) { f.linesOf(c) }
@@ -1039,29 +1043,11 @@ class BookPlayer : Service() {
                 savePos(force = true)
             }
 
-            /* 从句子中间起念：把起播那一行的前半截切掉，声音才是从这一句开口，
-             * 而不是从这一段的头重念。只在第一轮用一次，后面各章都从行首。 */
-            val body = if (cut >= 0 && c == startCh) cutFirst(lines, at, cut) else lines
-
-            val done = chapterLoop(my, body, at)
+            /* 起播落在章中间时只重拼第一块的文字，块表本身按整章算 —— 与预缓存是同一份。 */
+            val done = chapterLoop(my, lines, at, if (c == startCh) cut else -1)
             if (my != gen) return
             if (!done) return
 
-            // 只合成不播：备到指定那一章为止；没指定就按「往后先备几章」。
-            if (cacheOnly) {
-                cached++
-                val stop = prepEnd
-                if (stop >= 0) {
-                    if (c >= stop) { note = "备好了 $cached 章"; break }
-                } else {
-                    val want = runCatching { now(app).cacheChapters }.getOrDefault(3).coerceIn(1, 30)
-                    if (cached >= want) { note = "备好了 $cached 章"; break }
-                }
-                if (c + 1 >= f.count) { note = "已经备到全书的最后一章"; break }
-                c++
-                at = 0
-                continue
-            }
             if (c + 1 >= f.count) { note = "全书读完"; whole = true; break }
 
             val stop = stopAt
@@ -1072,12 +1058,6 @@ class BookPlayer : Service() {
 
         if (my != gen) return
         state.value = state.value.copy(playing = false, loading = false)
-        // 备完就别挂通知了 —— 它不是一场正在念的书。
-        if (cacheOnly) {
-            runCatching { stopForeground(true) }
-            state.value = state.value.copy(error = note)
-            return
-        }
         updateNote(note)
         if (whole) state.value = state.value.copy(error = null)
         onChapterEnd?.invoke()
@@ -1085,10 +1065,22 @@ class BookPlayer : Service() {
 
     // ───────────────────────── 一章：边播边攒 ─────────────────────────
 
-    /** 返回 true = 这一章完整念完了。 */
-    private suspend fun chapterLoop(my: Int, lines: List<Line>, fromLine: Int): Boolean {
+    /**
+     * 返回 true = 这一章完整念完了。
+     *
+     * @param lines    这一章切好的原始行
+     * @param fromLine 从第几行起念
+     * @param cut      起播那一行从章内第几个字起。−1 = 行首
+     */
+    private suspend fun chapterLoop(
+        my: Int,
+        lines: List<Line>,
+        fromLine: Int,
+        cut: Int = -1,
+    ): Boolean {
         val app = applicationContext as App
-        val s = settings
+        /* 这本书自己的读法也要摊上来。块边界与预缓存必须是同一份。 */
+        val s = runCatching { now(app) }.getOrDefault(settings)
         val synth = app.synth
 
         val conc = s.concurrency.coerceIn(1, 10)
@@ -1097,23 +1089,28 @@ class BookPlayer : Service() {
         val retries = s.retry.coerceIn(0, 5)
         val holdMs = s.gapMs.coerceIn(0, 3000).toLong()
 
-        val blocks = blocksOf(lines, fromLine)
-        if (blocks.isEmpty()) return true
-        /* 显示与跳转都按句子走。整章切一次，tracer 里二分定位，不再按行报位置。 */
-        val sents = Sentences.of(lines)
+        /* 块表按整章算：预缓存用的是同一份，只有第一块的文字会因起播位置而变。 */
+        val all = blocksOf(lines, s.leadChars, s.headFirst)
+        if (all.isEmpty()) return true
+        val k0 = blockAt(all, fromLine)
+        /* 起播那一行可能被切掉前半截，显示用的那份单独做，不参与块边界。 */
+        val body = if (cut >= 0) cutFirst(lines, fromLine, cut) else lines
+        val blocks = ArrayList<Block>(all.size - k0)
+        blocks.add(trimTo(all[k0], body, fromLine))
+        for (k in k0 + 1 until all.size) blocks.add(all[k])
+        /* 显示与跳转都按句子走。整章切一次，tracer 里二分定位。 */
+        val sents = Sentences.of(body)
         var i = 0
 
-        /* 起播前刚说过的那句话留着。章一开就把状态整个换掉，那句话会在几十毫秒里
-         * 闪一下就没，谁也看不清。 */
+        /* 起播前那句话留着。新状态整体替换时会清掉。 */
         val kept = state.value.error
-        /* 起播这一句先摆上去：合成还要等几秒，这期间界面和通知都该停在这一句上，
-         * 不能空着等声音。从中间起念时取起播那一行所在的句，不取章首。 */
-        val headOff = lines.getOrNull(fromLine.coerceIn(0, lines.size - 1))?.srcStart ?: 0
+        /* 合成未返回前，界面与通知停在起播这一句上。
+         * 从中间起念时取那一行所在的句。 */
+        val headOff = body.getOrNull(fromLine.coerceIn(0, body.size - 1))?.srcStart ?: 0
         val head = sents.getOrNull(Sentences.at(sents, headOff.coerceAtLeast(0)))
         state.value = PlayState(
             playing = true, loading = true, index = i, total = blocks.size,
             title = chapterTitle, current = head?.text.orEmpty(), chapter = curCh,
-            cachedOnly = cacheOnly,
             srcStart = head?.srcStart ?: -1,
             srcEnd = head?.srcEnd ?: -1,
             book = feed?.book.orEmpty(),
@@ -1124,74 +1121,27 @@ class BookPlayer : Service() {
         /** 这一块是哪个音色念的。播完记账要用。 */
         val said = ConcurrentHashMap<Int, String>()
         val queue = Channel<Int>(Channel.UNLIMITED)
-        val gate = Mutex()
-        var nextAt = 0L
-
-        suspend fun throttle() {
-            if (gapMs <= 0) return
-            gate.withLock {
-                val wait = nextAt - System.currentTimeMillis()
-                if (wait > 0) delay(wait)
-                nextAt = System.currentTimeMillis() + gapMs
-            }
-        }
-
-        /*
-         * 块的语气在排进队列那一刻定下：主循环按块序走，前一块算过才有得比。
-         * 只抹平不改判——相邻块差得太远，人听得出来一顿一顿。
-         */
-        val reads = arrayOfNulls<Reading>(blocks.size)
-        var emaAt = -1
-        var emaRate = 0f
-        var emaPitch = 0f
-        var emaVol = 0f
-
-        fun cueAt(k: Int, live: Settings): Reading {
-            reads[k]?.let { return it }
-            val b = blocks[k]
-            val prev = if (k > 0) blocks[k - 1].text else null
-            val after = if (k + 1 < blocks.size) blocks[k + 1].text else null
-            val style = lines[b.from].style.ifBlank {
-                if (b.dialog) live.dialogStyle.trim() else live.narratorStyle.trim()
-            }
-            val raw = runCatching {
-                Cue.of(b.text, prev, after, live.style, !live.cue, style, b.dialog)
-            }.getOrElse { Reading(Reading.Kind.NARRATE, 0, 0, 0, 300, style) }
-
-            if (emaAt >= 0 && k == emaAt + 1) {
-                emaRate = SMOOTH * raw.rate + (1f - SMOOTH) * emaRate
-                emaPitch = SMOOTH * raw.pitch + (1f - SMOOTH) * emaPitch
-                emaVol = SMOOTH * raw.volume + (1f - SMOOTH) * emaVol
-            } else {
-                emaRate = raw.rate.toFloat()
-                emaPitch = raw.pitch.toFloat()
-                emaVol = raw.volume.toFloat()
-            }
-            emaAt = k
-            val out = raw.copy(
-                rate = Math.round(emaRate).coerceIn(-45, 60),
-                pitch = Math.round(emaPitch).coerceIn(-30, 30),
-                volume = Math.round(emaVol).coerceIn(-18, 18),
-            )
-            reads[k] = out
-            return out
-        }
+        /* 语气按块序一次算完，并发取用。 */
+        val plan = CuePlan(blocks)
+        val reads = List(blocks.size) { plan.at(it, s) }
 
         val workers = (0 until conc).map {
             scope.launch(Dispatchers.IO) {
                 for (bi in queue) {
                     val slot = slots[bi] ?: continue
                     val block = blocks[bi]
-                    val read = reads[bi] ?: cueAt(bi, s)
+                    val read = reads[bi]
                     var clip: Clip? = null
                     var who = ""
                     var err: Throwable? = null
                     for (round in 0..retries) {
                         if (my != gen) break
                         val live = runCatching { now(app) }.getOrDefault(s)
-                        val v = runCatching { pickVoice(lines[block.from], live, voices) }.getOrNull()
-                        if (v == null) { err = java.io.IOException("没有可用的嗓子"); break }
-                        throttle()
+                        val v = runCatching {
+                            voiceFor(block.voice, lines[block.from].isDialog, live, voices, app)
+                        }.getOrNull()
+                        if (v == null) { err = java.io.IOException("没有可用的音色"); break }
+                        Gate.pass(gapMs)
                         if (my != gen) break
                         /* 同一段原样重发只会拿回同一段坏音频。第二趟起压温度。 */
                         val one = if (round == 0) null
@@ -1220,7 +1170,7 @@ class BookPlayer : Service() {
          * 按字数算窗口，不按块数：「先备多少字」就是往后攒多少字的音频，
          * 块大好几十块，块小好几百块，界面上看的一直是字数。
          */
-        fun fill(live: Settings) {
+        fun fill() {
             var have = 0L
             for (k in i until windowEnd) have += blocks[k].text.length
             if (have > charBudget / 2) return
@@ -1228,7 +1178,6 @@ class BookPlayer : Service() {
             var to = windowEnd
             while (to < blocks.size && acc < charBudget) {
                 if (to >= windowEnd) {
-                    cueAt(to, live)
                     slots[to] = CompletableDeferred()
                     queue.trySend(to)
                 }
@@ -1241,9 +1190,8 @@ class BookPlayer : Service() {
         try {
             while (my == gen && i < blocks.size) {
                 if (paused) { delay(120); continue }
-                if (Sleep.fired()) { Sleep.stop(); pauseNow(); state.value = state.value.copy(sleepLeft = 0); return false }
                 val live = runCatching { now(app) }.getOrDefault(s)
-                fill(live)
+                fill()
 
                 val block = blocks[i]
                 /* 块最长六百字，拿它当区间会先亮一整段，等声音起来才收窄到一句。 */
@@ -1266,7 +1214,7 @@ class BookPlayer : Service() {
                     continue
                 }
 
-                val read = cueAt(i, live)
+                val read = reads[i]
 
                 val clip: Clip? = try {
                     slots[i]?.await()
@@ -1287,7 +1235,7 @@ class BookPlayer : Service() {
                     if (failStreak >= 2) {
                         state.value = state.value.copy(
                             playing = false, loading = false,
-                            error = Fail.read(lastErr)
+                            error = "连着两段没合成，停了。" + Fail.read(lastErr)
                         )
                         aborted = true
                         break
@@ -1297,16 +1245,9 @@ class BookPlayer : Service() {
                 }
                 failStreak = 0
 
-                if (cacheOnly) {
-                    i++
-                    nextIdx = if (i < blocks.size) blocks[i].from else lines.size
-                    state.value = state.value.copy(index = i)
-                    continue
-                }
-
                 /* 往后接几块。已经好了就接，快好了等一小会儿，
                  * 好在一次起播里连着放完，中间不起第二个播放器。
-                 * 不比嗓子：两个人一来一回，正是断得最厉害的地方。 */
+                 * 不比音色：两个人一来一回，正是断得最厉害的地方。 */
                 val group = ArrayList<Int>(Join.MAX_PARTS)
                 group.add(i)
                 var bytes = clip.file.length()
@@ -1314,7 +1255,7 @@ class BookPlayer : Service() {
                 while (group.size < Join.MAX_PARTS && k < blocks.size) {
                     val d = slots[k] ?: break
                     /* 只等第一块后面的那一块：组里一块都没有时，等这一下不算白等；
-                     * 已经接上几块了就不再等，宁可这一组短些，也别把上一组播完了还干等着。 */
+                     * 组里已经有块就不再等，宁可这一组短些，也别让上一组播完了还干等。 */
                     val nc = runCatching {
                         when {
                             d.isCompleted -> d.getCompleted()
@@ -1341,17 +1282,14 @@ class BookPlayer : Service() {
                         withContext(Dispatchers.IO) {
                             Join.of(
                                 parts,
-                                File(synth.pendingDir, "join-" + System.nanoTime().toString(36) + ".${clip.ext}"),
+                                File(synth.pendingDir, "join-" + System.nanoTime().toString(36) + ".qla"),
                                 marks,
                             )
                         }
                     else null
                 } else null
 
-                /* 接起来的那一条里，界面上那一行要跟着声音走。段落边界按字节比例摊到每块，
-                 * 块内按字匀速插值 —— 一块最多几百字，插出来的位置差不了几个字。 */
-                /* 界面那一行要跟着声音走，落回**那一行**上：整块高亮会随念字往后缩，
-                 * 看着像字一个个消失。 */
+                /* 拼接后按字节比例摊块边界，块内按字插值，推界面那一行。 */
                 val marksAt = marks
                 val tracer: (Float) -> Unit = { f ->
                     var g = 0
@@ -1384,7 +1322,7 @@ class BookPlayer : Service() {
                 /* 接起来的一条只能一个速度。取组内平均，别让第一块把整组带偏。 */
                 val groupRate = if (group.size > 1) {
                     var sum = 0
-                    for (g in group) sum += (reads[g] ?: read).rate
+                    for (g in group) sum += (plan.peek(g) ?: read).rate
                     sum / group.size
                 } else read.rate
 
@@ -1395,7 +1333,7 @@ class BookPlayer : Service() {
                 if (my != gen) return false
                 if (!ok) {
                     skipped++
-                    state.value = state.value.copy(error = "这一块放了没声，跳过去了")
+                    state.value = state.value.copy(error = "这一块没声，跳过去了")
                 } else {
                     group.forEach { g ->
                         val c = runCatching { slots[g]?.getCompleted() }.getOrNull() ?: return@forEach
@@ -1426,11 +1364,6 @@ class BookPlayer : Service() {
 
         if (my != gen) return false
         if (aborted) return false
-        if (cacheOnly) {
-            state.value = PlayState(playing = false, total = blocks.size, title = chapterTitle)
-                .copy(error = "已缓存 ${blocks.size} 块，跳过 $skipped 块")
-            return true
-        }
         return i >= blocks.size
     }
     /** 播放一个文件并等它播完。用 prepareAsync，不卡主线程。 */
@@ -1454,7 +1387,8 @@ class BookPlayer : Service() {
                     .build()
             )
             mp.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-            mp.setDataSource(path)
+            /* 交文件描述符，不交路径：文件后缀不是格式名，播放器只能靠内容嗅探。 */
+            java.io.FileInputStream(path).use { mp.setDataSource(it.fd) }
             val ready = suspendCancellableCoroutine<Boolean> { cont ->
                 var settled = false
                 fun settle(ok: Boolean) {
@@ -1532,24 +1466,6 @@ class BookPlayer : Service() {
     // ───────────────────────── 音色 ─────────────────────────
 
     /** 这一句交给谁念。关键：all 是开播那一刻抓的音色表。 */
-    private fun pickVoice(line: Line, s: Settings, all: List<Voice>): Voice {
-        val named = line.voice.ifBlank { if (line.isDialog) s.defaultVoice else s.narratorVoice }
-
-        Catalog.byName(all, named)?.let { return it }
-
-        val now = runCatching { (application as App).field.now }.getOrDefault(s)
-        val fresh = runCatching {
-            Catalog.ours(now.engines, (application as App).box.custom())
-        }.getOrDefault(emptyList())
-
-        return Catalog.byName(fresh, named)
-            ?: Catalog.byName(all, s.defaultVoice)
-            ?: Catalog.byName(fresh, now.defaultVoice)
-            ?: fresh.firstOrNull()
-            ?: all.firstOrNull()
-            ?: Catalog.MIMO.first()
-    }
-
     private fun updateNote(text: String? = null) {
         if (text != null) noteText = text
         postNote()
