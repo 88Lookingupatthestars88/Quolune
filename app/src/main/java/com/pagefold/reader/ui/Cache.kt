@@ -82,7 +82,8 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
         }
     }
 
-    val books by produceState(emptyList<CachedBook>(), gen) {
+    /* 三层的取数初值都是 null：null = 还没回来，这时不画空态。 */
+    val books by produceState<List<CachedBook>?>(null, gen) {
         value = withContext(Dispatchers.IO) {
             val title = runCatching { app.shelf.all().associate { it.id to it.title } }
                 .getOrDefault(emptyMap())
@@ -94,7 +95,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
         }
     }
 
-    val chs by produceState(emptyList<Int>(), book, gen) {
+    val chs by produceState<List<Int>?>(null, book, gen) {
         val b = book ?: return@produceState
         value = withContext(Dispatchers.IO) { Offline.chapters(app, b) }
     }
@@ -115,7 +116,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
         }
     }
 
-    val lines by produceState(emptyList<Offline.Item>(), book, ch, gen) {
+    val lines by produceState<List<Offline.Item>?>(null, book, ch, gen) {
         val b = book
         val c = ch
         if (b == null || c < 0) return@produceState
@@ -126,12 +127,12 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
     val head = when {
         here == null -> "备下的章"
         ch >= 0 -> names.getOrNull(ch)?.ifBlank { "第 ${ch + 1} 章" } ?: "第 ${ch + 1} 章"
-        else -> books.firstOrNull { it.id == here }?.title ?: here
+        else -> books.orEmpty().firstOrNull { it.id == here }?.title ?: here
     }
     val sub = when {
-        here == null -> "${books.size} 本 · ${size(books.sumOf { it.bytes })}"
-        ch >= 0 -> "${lines.size} 句 · ${size(lines.sumOf { it.bytes })}"
-        else -> "${chs.size} 章"
+        here == null -> books?.let { "${it.size} 本 · ${size(it.sumOf { b -> b.bytes })}" }.orEmpty()
+        ch >= 0 -> lines?.let { "${it.size} 句 · ${size(it.sumOf { l -> l.bytes })}" }.orEmpty()
+        else -> chs?.let { "${it.size} 章" }.orEmpty()
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -153,7 +154,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
 
             when {
                 here == null -> {
-                    if (books.isEmpty()) {
+                    if (books != null && books.orEmpty().isEmpty()) {
                         Empty(Icons.Default.PlayArrow, "这里空着", "还没有备下的章。")
                     } else {
                         LazyColumn(
@@ -161,7 +162,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                             contentPadding = PaddingValues(start = Sz.gutter, end = Sz.gutter, bottom = 30.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(books, key = { it.id }) { b ->
+                            items(books.orEmpty(), key = { it.id }) { b ->
                                 GroupRow(
                                     title = b.title,
                                     sub = "${b.chs} 章 · ${size(b.bytes)}",
@@ -175,7 +176,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                 }
 
                 ch < 0 -> {
-                    if (chs.isEmpty()) {
+                    if (chs != null && chs.orEmpty().isEmpty()) {
                         Empty(Icons.Default.PlayArrow, "这里空着", "这一本还没备下章。")
                     } else {
                         LazyColumn(
@@ -183,7 +184,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                             contentPadding = PaddingValues(start = Sz.gutter, end = Sz.gutter, bottom = 30.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(chs, key = { it }) { c ->
+                            items(chs.orEmpty(), key = { it }) { c ->
                                 val nm = names.getOrNull(c).orEmpty().trim()
                                 GroupRow(
                                     title = nm.ifBlank { "第 ${c + 1} 章" },
@@ -198,7 +199,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                 }
 
                 else -> {
-                    if (lines.isEmpty()) {
+                    if (lines != null && lines.orEmpty().isEmpty()) {
                         Empty(Icons.Default.PlayArrow, "这里空着", "这一章没有备下的句子。")
                     } else {
                         LazyColumn(
@@ -206,7 +207,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                             contentPadding = PaddingValues(start = Sz.gutter, end = Sz.gutter, bottom = 30.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(lines, key = { it.key }) { ln ->
+                            items(lines.orEmpty(), key = { it.key }) { ln ->
                                 LineRow(
                                     ln = ln,
                                     playing = Audition.playingId == ln.key,

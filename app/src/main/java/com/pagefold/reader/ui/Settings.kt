@@ -644,12 +644,6 @@ private fun TuneScreen(
                                 format = { "%.1f".format(it / 10f) },
                                 hint = "两次重试之间的固定间隔，单位秒。取值过小时，同一故障在短时间内被连续命中，重试成功率下降。"
                             )
-                            Ruler(
-                                "往后先备几章", s.cacheChapters.toFloat(), 1f, 20f, 1f,
-                                { app.field.edit { c -> c.copy(cacheChapters = it.roundToInt()) } },
-                                unit = "章", low = "1", high = "20",
-                                hint = "从「从第几章起」那一格往后备几章，存进本机。"
-                            )
                             Spacer(Modifier.height(6.dp))
                             Btn(
                                 "照默认这套",
@@ -658,7 +652,7 @@ private fun TuneScreen(
                                         it.copy(
                                             prefetchChars = 3600, leadChars = 160, headFirst = false,
                                             reqIntervalMs = 600, concurrency = 2,
-                                            retry = 3, retryDelayMs = 1200, cacheChapters = 5,
+                                            retry = 3, retryDelayMs = 1200,
                                             cue = true,
                                         )
                                     }
@@ -698,13 +692,16 @@ private fun TuneScreen(
                                         s.audioKeep == d,
                                         {
                                             app.field.edit { it.copy(audioKeep = d) }
-                                            msg = if (d <= 0) "改成一直留" else "改成留 $d 天，下次启动时清一遍"
                                         },
                                     )
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
-                            Text("只清合成的音频，书、句子、派角都不动。", fontSize = 10.sp, color = LocalSkin.current.inkFaint)
+                            Text(
+                                if (s.audioKeep <= 0) "一直留着，不清。"
+                                else "过了 ${s.audioKeep} 天，下次打开应用时清。",
+                                fontSize = 10.sp, color = LocalSkin.current.inkFaint
+                            )
                             Spacer(Modifier.height(6.dp))
                         }
                     }

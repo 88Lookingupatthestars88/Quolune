@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -97,6 +96,8 @@ fun StoreScreen(
 ) {
     val skin = LocalSkin.current
     var rows by remember { mutableStateOf<List<Piece>>(emptyList()) }
+    /* 取数还没回来。这时不画空态。 */
+    var loaded by remember(kind) { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
     var gen by remember { mutableStateOf(0) }
     // 谁在响只有 Audition 知道。这里跟着它走，不另存一份。
@@ -112,6 +113,7 @@ fun StoreScreen(
 
     LaunchedEffect(kind, gen) {
         rows = withContext(Dispatchers.IO) { load(kind, app) }
+        loaded = true
         picked = picked.filter { id -> rows.any { it.id == id } }.toSet()
     }
 
@@ -185,7 +187,7 @@ fun StoreScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().imePadding()) {
+    Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = Sz.gutter, top = 8.dp, bottom = 2.dp),
@@ -205,7 +207,7 @@ fun StoreScreen(
                 }
             }
 
-            if (rows.isEmpty()) {
+            if (loaded && rows.isEmpty()) {
                 Empty(
                     Icons.Default.Delete,
                     "这里空着",
@@ -368,7 +370,7 @@ private fun load(kind: StoreKind, app: App): List<Piece> = when (kind) {
             Piece(
                 id = e.key,
                 title = e.text.ifBlank { if (e.pending) "合成的一段" else "（空）" },
-                sub = listOf(e.note, e.voice, stamp(e.at), size(bytes))
+                sub = listOf(e.voice, stamp(e.at), size(bytes))
                     .filter { it.isNotBlank() }.joinToString(" · "),
                 bytes = bytes,
                 play = file?.absolutePath,

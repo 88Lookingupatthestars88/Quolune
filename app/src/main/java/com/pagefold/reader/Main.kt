@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,8 +39,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.pagefold.reader.kit.DockHeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.toArgb
@@ -264,8 +269,17 @@ private fun Home(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
                 onBack = { book = null; autoPlay = false },
             )
         } else {
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxWidth().weight(1f).statusBarsPadding()) {
+            /*
+             * 底栏常驻，画在下面一层。屏幕这一层铺到「底栏顶边」，键盘弹起时铺到键盘上沿 ——
+             * 底栏那截落在键盘后面，看不见，也不再跟着键盘一起收起。
+             */
+            val dens = LocalDensity.current
+            val imeDp = with(dens) { WindowInsets.ime.getBottom(this).toDp() }
+            val room = if (imeDp > 0.dp) imeDp
+            else DockHeight + with(dens) { WindowInsets.navigationBars.getBottom(this).toDp() }
+            Box(Modifier.fillMaxSize()) {
+                Dock(tab, onPick = { tab = it }, modifier = Modifier.align(Alignment.BottomCenter))
+                Box(Modifier.fillMaxSize().statusBarsPadding().padding(bottom = room)) {
                     // 四个页各自记住自己滑到哪儿。放这一层，切页时组合被销毁也不会丢。
                     when (tab) {
                         0 -> LibraryScreen(
@@ -278,7 +292,6 @@ private fun Home(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
                         else -> SettingsScreen(s, app, list = scroll[2])
                     }
                 }
-                Dock(tab, onPick = { tab = it })
             }
         }
 

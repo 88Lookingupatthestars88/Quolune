@@ -79,7 +79,6 @@ data class Settings(
     val leadChars: Int = 160,
     /** 起播只合第一行，不等整块。 */
     val headFirst: Boolean = false,
-    val cacheChapters: Int = 5,         // 新书默认备几章
     /** 念过的段落留多少天。0 = 一直留。 */
     val audioKeep: Int = 30,
     val gapMs: Int = 500,               // 段间间隔

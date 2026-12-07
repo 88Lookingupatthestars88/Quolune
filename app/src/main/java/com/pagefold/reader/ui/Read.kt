@@ -43,7 +43,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -3996,7 +3995,8 @@ private fun BookSetSheet(
     /* 没手动定过就跟着正在读的这一章走。 */
     val follow = (mark["prepFollow"] ?: 1) != 0
     val start = (if (follow) nowCh else (mark["prepStart"] ?: nowCh)).coerceIn(0, last)
-    val end = (mark["prepEnd"] ?: (start + eff.cacheChapters - 1)).coerceIn(start, last)
+    /* 结束章默认与起始章同一章，要往后多备就在这里拉。 */
+    val end = (mark["prepEnd"] ?: start).coerceIn(start, last)
 
     Box(Modifier.fillMaxSize()) {
     Paper(

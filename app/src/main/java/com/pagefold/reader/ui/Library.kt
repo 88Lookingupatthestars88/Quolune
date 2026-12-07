@@ -13,7 +13,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -736,7 +735,7 @@ private fun sheetSurface(content: @Composable () -> Unit) {
 
 @Composable
 private fun Sheet(scrim: Color, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().imePadding().background(scrim)) {
+    Box(Modifier.fillMaxSize().background(scrim)) {
         Box(Modifier.align(Alignment.BottomCenter)) { sheetSurface(content) }
     }
 }
@@ -744,8 +743,7 @@ private fun Sheet(scrim: Color, content: @Composable () -> Unit) {
 @Composable
 private fun Dialog(scrim: Color, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Box(
-        // 键盘弹出来的时候整块往上让 —— 不然输入框被手指和键盘一起埋掉。
-        Modifier.fillMaxSize().imePadding().background(scrim),
+        Modifier.fillMaxSize().background(scrim),
         contentAlignment = Alignment.Center
     ) {
         // 遮罩不吃点击。

@@ -692,21 +692,37 @@ object Look {
         return true
     }
 
-    /** 数这本书里有谁在说话。堆顶顶不住就切段分开数，取「每段都认」的那批。 */
-    fun speakers(text: String, max: Int = 400, onStep: (Int) -> Unit = {}): List<CastName> {
+    /**
+     * 数这本书里有谁在说话。堆顶顶不住就切段分开数，取「每段都认」的那批。
+     *
+     * @param onStep 百分比进度
+     * @param stop 每扫过一段问一次。true = 这一趟作废，立刻退出来
+     */
+    fun speakers(
+        text: String,
+        max: Int = 400,
+        onStep: (Int) -> Unit = {},
+        stop: () -> Boolean = { false },
+    ): List<CastName> {
         val n = text.length
         if (n < 64) return emptyList()
         return try {
-            count(text, n, max, onStep)
+            count(text, n, max, onStep, stop)
         } catch (e: OutOfMemoryError) {
-            pieces(text, n, max, onStep)
+            pieces(text, n, max, onStep, stop)
         } catch (e: StackOverflowError) {
-            pieces(text, n, max, onStep)
+            pieces(text, n, max, onStep, stop)
         }
     }
 
     /** 切段数人。段界往后挪到换行，别把一句话切成两半。 */
-    private fun pieces(text: String, n: Int, max: Int, onStep: (Int) -> Unit): List<CastName> {
+    private fun pieces(
+        text: String,
+        n: Int,
+        max: Int,
+        onStep: (Int) -> Unit,
+        stop: () -> Boolean,
+    ): List<CastName> {
         val cut = ArrayList<Int>(6)
         cut.add(0)
         for (k in 1 until 4) {
@@ -725,7 +741,7 @@ object Look {
             val a = cut[r]
             val b = cut[r + 1]
             val one = try {
-                count(text.substring(a, b), b - a, max) { }
+                count(text.substring(a, b), b - a, max, { }, stop)
             } catch (e: OutOfMemoryError) {
                 continue
             } catch (e: StackOverflowError) {
@@ -751,7 +767,13 @@ object Look {
         return if (max > 0 && out.size > max) out.subList(0, max) else out
     }
 
-    private fun count(text: String, n: Int, max: Int, onStep: (Int) -> Unit): List<CastName> {
+    private fun count(
+        text: String,
+        n: Int,
+        max: Int,
+        onStep: (Int) -> Unit,
+        stop: () -> Boolean,
+    ): List<CastName> {
 
         /* 先量这本书的写法，判据按它走。 */
         val shape = Shape.of(text)
@@ -776,7 +798,19 @@ object Look {
         fun inHead(p: Int): Boolean = headFrom >= 0 && p >= headFrom && p < headTo
 
         val deadline = System.nanoTime() + 90_000_000_000L
-        fun late(p: Int) = (p and 0xFFFF) == 0 && System.nanoTime() > deadline
+        /* 进度只往上报。 */
+        var shown = 0
+        fun step(v: Int) {
+            if (v <= shown) return
+            shown = v
+            onStep(v)
+        }
+        fun late(p: Int): Boolean {
+            if ((p and 0xFFFF) != 0) return false
+            /* 按位置往回报，几十万字的书也一直有进度。 */
+            step((5 + p.toLong() * 90 / n).toInt().coerceIn(5, 95))
+            return stop() || System.nanoTime() > deadline
+        }
 
         /** 中文书里认得出是引号的那几个。半角那个也算，有的书写一半。 */
         val QUOTES = "\u201C\u300C\u300E\u0022"
@@ -876,7 +910,7 @@ object Look {
                 p++
             }
         }
-        onStep(5)
+        step(5)
 
         /* 段首那一路单独数：本来就没几个，留一张小表。 */
         run {
@@ -995,7 +1029,7 @@ object Look {
         for ((w, c) in tagged) if (c >= 2) short[w] = (short[w] ?: 0) + 3
 
         if (short.isEmpty()) return emptyList()
-        onStep(25)
+        step(25)
 
         /* 候选串编成号，正文里查一次就是几个哈希。 */
         val names = ArrayList<String>(short.size)
@@ -1272,7 +1306,7 @@ object Look {
             }
         }
 
-        onStep(70)
+        step(70)
 
         /** [lo, hi) 里第一个能当主语的名字。-1 = 没有。 */
         fun nameIn(lo: Int, hi: Int): Int {
@@ -1384,7 +1418,7 @@ object Look {
             }
             ps = pe + 1
         }
-        onStep(85)
+        step(85)
 
         /* 三路并进来排：当过说话人的、自称词带出来的、候选池里过了筛的。 */
         fun keepOf(w: String, spoke: Int): Boolean {
@@ -1482,7 +1516,7 @@ object Look {
             }
         }
 
-        onStep(95)
+        step(95)
         val out = ArrayList<CastName>(seg.size)
         for (w in sorted) {
             if (w in dead) continue
@@ -1562,10 +1596,10 @@ object Look {
                 keep.add(c)
                 if (keep.size >= 3000) break
             }
-            onStep(100)
+            step(100)
             return keep
         }
-        onStep(100)
+        step(100)
         return if (max > 0 && out.size > max) out.subList(0, max) else out
     }
 

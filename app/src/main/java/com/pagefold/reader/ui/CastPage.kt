@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -693,9 +692,15 @@ fun CastScreen(
             val st = if (i == 0) cast.narratorStyle else cast.dialogStyle
             val can = if (v.isBlank()) dialogCan
             else groups.flatMap { it.second }.firstOrNull { it.name == v }?.let { tasty(it) } ?: false
+            /* 本书没挑时把全局那一副摆进纸里，纸里才有选中。 */
+            val shown = if (v.isNotBlank()) v else AutoCast.resolve(
+                pool, app.field.now.engines,
+                if (i == 0) app.field.now.narratorVoice else app.field.now.defaultVoice,
+                dialog = i != 0,
+            )
             PersonSheet(
                 what = if (i == 0) "旁白" else "对白",
-                voice = v,
+                voice = shown,
                 style = st,
                 groups = groups,
                 canStyle = can,
@@ -1431,10 +1436,6 @@ private fun PersonRow(
             size = 12,
             color = if (show.isBlank()) s.inkFaint else s.flame,
         )
-        if (voice.isBlank() && show.isNotBlank()) {
-            Spacer(Modifier.width(5.dp))
-            T("跟全局", size = 9, color = s.inkFaint)
-        }
         Spacer(Modifier.width(6.dp))
         T("›", size = 14, color = s.inkFaint)
     }
@@ -1527,12 +1528,10 @@ private fun PersonSheet(
                 Field(st, "比如 低沉、急促、带笑", 0) { st = it.take(40); onStyle(st) }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        T(
-            if (canStyle) "点一下当场生效，纸不用关。"
-            else "这副音色接不了调门，换一副带「预设」的才有得调。",
-            size = 10, color = s.inkFaint,
-        )
+        if (canStyle) {
+            Spacer(Modifier.height(4.dp))
+            T("点一下当场生效，纸不用关。", size = 10, color = s.inkFaint)
+        }
     }
 }
 

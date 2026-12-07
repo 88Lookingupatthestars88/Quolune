@@ -3,7 +3,6 @@ package com.pagefold.reader.kit
 import androidx.activity.compose.BackHandler
 import com.pagefold.reader.kit.tap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,8 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,8 +52,8 @@ internal fun Paper(
     /* 返回键先收这张纸。纸是叠上去的，退的是最上面这一层。 */
     BackHandler { onClose() }
 
-    /* 键盘算在外面：纸的高度上限跟着可见区缩，输入框不会钻到键盘底下。 */
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+    /* 纸铺满调用方给的那块地方。底部让位由调用方那一层做，这里不再加 inset。 */
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val cap = maxHeight * maxFraction
         Box(
             Modifier.fillMaxSize().background(s.scrim)
@@ -69,14 +67,9 @@ internal fun Paper(
                     if (heightFraction != null) Modifier.fillMaxHeight(heightFraction)
                     else Modifier.heightIn(max = cap)
                 )
-                /* 纸和底下的遮罩不同色。 */
+                /* 纸和底下的遮罩不同色，靠色差分界。纸底贴着底栏，那里不再画线。 */
                 .background(s.surface, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .border(
-                    1.dp, s.hair,
-                    RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                )
                 .pointerInput(Unit) { detectTapGestures { } }
-                .navigationBarsPadding()
                 .then(
                     if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier
                 )
@@ -96,7 +89,7 @@ internal fun Paper(
             }
             Spacer(Modifier.height(10.dp))
             content()
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

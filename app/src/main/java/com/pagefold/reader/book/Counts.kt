@@ -66,6 +66,15 @@ object Counts {
     /** 每本书一个任务。重数时先掐掉旧的。 */
     private val jobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
+    /** 旧任务的中止旗。纯 CPU 的扫描不吃 cancel，靠它退出。 */
+    private val stops = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean>()
+
+    /** 掐掉这本书正在跑的那一趟，扫描下一次回头看旗就退出来。 */
+    private fun halt(id: String) {
+        stops.remove(id)?.set(true)
+        jobs.remove(id)?.cancel()
+    }
+
     fun of(id: String): Int = state[id] ?: IDLE
 
     /** 数过、正在数、失败过两次的不自动重来；书里已经有名单的也不数。 */
@@ -88,7 +97,7 @@ object Counts {
     /** 用户自己按的「重新数」。失败过的那一档也靠它重来。 */
     fun redo(app: App, meta: BookMeta) {
         /* 掐掉这本书没跑完的那一趟，再开新的。 */
-        jobs.remove(meta.id)?.cancel()
+        halt(meta.id)
         /* 用户自己点了就把自动重试的次数归零，再试两次。 */
         tries[meta.id] = 0
         start(app, meta)
@@ -110,6 +119,8 @@ object Counts {
         notes[id] = "排队中"
         pcts[id] = 0
         version.intValue++
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        stops[id] = stop
         jobs[id] = scope.launch {
             var end = FAIL
             try {
@@ -122,7 +133,7 @@ object Counts {
                     val chs = com.pagefold.reader.book.Chapters.of(app, meta, raw)
                     say(id, "数人")
                     /* 名单不封顶：只说过一句的配角也是人，砍掉他那一句就永远判不出来。 */
-                    val raw0 = Look.speakers(raw, 3000) { v -> mark(id, 1 + v * 34 / 100) }
+                    val raw0 = Look.speakers(raw, 3000, { v -> mark(id, 1 + v * 34 / 100) }, stop::get)
                     say(id, "学说法")
                     /* 学说法只拿「说得多的」那批当锚点：长尾里混着噪声，
 * 拿它们去学，学出来的状语也是噪声。 */
@@ -223,6 +234,7 @@ object Counts {
             }
             state[id] = end
             jobs.remove(id)
+            stops.remove(id)
             version.intValue++
             /* 失败一次就自己再来一次，别让用户点。 */
             if (end == FAIL && (tries[id] ?: 0) < 2) {

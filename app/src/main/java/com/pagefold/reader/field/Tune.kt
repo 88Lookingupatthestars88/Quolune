@@ -20,7 +20,6 @@ object Tune {
         Triple("leadChars", "起播先合多少字", "起播只等这一块合完。调小出声快，后面容易接不上"),
         Triple("headFirst", "先念第一行就出声", "起播只合第一行，不等整块"),
         Triple("prefetchChars", "先备多少字", "往后提前合成的字数。开到一半就停，不够再接"),
-        Triple("cacheChapters", "往后先备几章", "当前章之后预缓存并存入本机的章数"),
         Triple("gapMs", "两句之间歇多久", "句与句之间的停顿，单位毫秒"),
         Triple("reqIntervalMs", "传输间隔", "向同一服务商发起两次请求的最小间隔，本机限流，与合成速度无关"),
         Triple("retry", "遇到失误，重试", "单段合成失败后的重试次数，0 表示不重试，该段跳过"),
@@ -38,7 +37,6 @@ object Tune {
         "leadChars" -> intArrayOf(60, 400, 20)
         "headFirst" -> intArrayOf(0, 1, 1)
         "prefetchChars" -> intArrayOf(600, 12000, 300)
-        "cacheChapters" -> intArrayOf(0, 20, 1)
         "gapMs", "reqIntervalMs" -> intArrayOf(0, 3000, 100)
         "retry" -> intArrayOf(0, 5, 1)
         "retryDelayMs" -> intArrayOf(200, 5000, 200)
@@ -55,7 +53,6 @@ object Tune {
         "leadChars" -> "字"
         "headFirst" -> ""
         "prefetchChars" -> "字"
-        "cacheChapters" -> "章"
         "gapMs", "reqIntervalMs", "retryDelayMs" -> "毫秒"
         "retry" -> "次"
         "concurrency" -> "路"
@@ -71,7 +68,6 @@ object Tune {
         "leadChars" -> s.leadChars
         "headFirst" -> if (s.headFirst) 1 else 0
         "prefetchChars" -> s.prefetchChars
-        "cacheChapters" -> s.cacheChapters
         "gapMs" -> s.gapMs
         "reqIntervalMs" -> s.reqIntervalMs
         "retry" -> s.retry
@@ -116,7 +112,6 @@ object Tune {
         if (m.containsKey("leadChars")) out = out.copy(leadChars = m.getValue("leadChars").coerceIn(60, 400))
         if (m.containsKey("headFirst")) out = out.copy(headFirst = m.getValue("headFirst") != 0)
         if (m.containsKey("chunkChars")) out = out.copy(chunkChars = m.getValue("chunkChars").coerceIn(200, 2000))
-        if (m.containsKey("cacheChapters")) out = out.copy(cacheChapters = m.getValue("cacheChapters"))
         if (m.containsKey("gapMs")) out = out.copy(gapMs = m.getValue("gapMs"))
         if (m.containsKey("reqIntervalMs")) out = out.copy(reqIntervalMs = m.getValue("reqIntervalMs"))
         if (m.containsKey("retry")) out = out.copy(retry = m.getValue("retry"))

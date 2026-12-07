@@ -294,6 +294,10 @@ fun VoiceScreen(
         }
     }
 
+    /* 造、克隆、导入、导出只在能造音色的声源开着时摆出来。 */
+    val canDesign = s.engines.any { it.on && it.protocol == "mimo" }
+    val canClone = s.engines.any { it.on && CloneApi.shape(it.protocol, it.base ?: "") != null }
+
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
 
@@ -537,57 +541,49 @@ fun VoiceScreen(
             }
 
             // 自建
-            item { Label("自建", "造一副只限 MiMo") }
             item {
-                Box(Modifier.padding(horizontal = Sz.gutter)) {
+                if (canDesign || canClone) Label("自建", if (canDesign) "只有 MiMo 能造、能导入" else "")
+            }
+            item {
+                if (canDesign || canClone) Box(Modifier.padding(horizontal = Sz.gutter)) {
                     Card {
-                        /* 四个动作，分两行。一行放四个在 360dp 的屏上每个只剩 70dp，「克隆一段」这种四个字会被压成一团。 */
-                        /* 两个入口各有各的条件，别摆一颗点下去必然失败的按钮。 */
-                        val canDesign = s.engines.any { it.on && it.protocol == "mimo" }
-                        val canClone = s.engines.any {
-                            it.on && CloneApi.shape(it.protocol, it.base ?: "") != null
-                        }
+                        /* 四个动作，分两行：一行放四个在 360dp 的屏上每个只剩 70dp。 */
                         Column(
                             Modifier.fillMaxWidth().padding(vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (canDesign || canClone) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (canDesign) {
-                                        Btn(
-                                            "造一副", { creating = true },
-                                            modifier = Modifier.weight(1f),
-                                            icon = Icons.Default.Add
-                                        )
-                                    }
-                                    if (canClone) {
-                                        Btn(
-                                            "克隆音色",
-                                            { cloning = true },
-                                            BtnKind.GHOST,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (canDesign) {
+                                    Btn(
+                                        "造一副", { creating = true },
+                                        modifier = Modifier.weight(1f),
+                                        icon = Icons.Default.Add
+                                    )
+                                }
+                                if (canClone) {
+                                    Btn(
+                                        "克隆音色",
+                                        { cloning = true },
+                                        BtnKind.GHOST,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
+                            if (canDesign) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Btn(
+                                        "导入", { importer.launch(arrayOf("*/*")) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Btn("导出", { expAsk = true }, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Btn(
-                                    "导入", { importer.launch(arrayOf("*/*")) },
-modifier = Modifier.weight(1f)
-)
-Btn(
-"导出",
-{ expAsk = true },
-modifier = Modifier.weight(1f)
-)
-}
-}
-}
-}
-}
-
-// 系统级
+            // 系统级
 item { Label("本机自带") }
 item {
 Box(Modifier.padding(horizontal = Sz.gutter)) {

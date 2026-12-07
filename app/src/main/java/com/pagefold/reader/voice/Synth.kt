@@ -25,10 +25,8 @@ data class LedgerEntry(
     val ext: String,
     /** 这一条由试听生成，不属于书中正文。 */
     val trial: Boolean = false,
-    /** 合成出来了、还没念过。这种没有正文和音色，只在「合成的段落」里出现。 */
+    /** 合成出来了、还没念过。这种没有声源，只在「合成的段落」里出现。 */
     val pending: Boolean = false,
-    /** 界面上写在标题下面的那一格说明。空 = 什么都不写。 */
-    val note: String = "",
 )
 
 /** 合成调度。按音色所属的声源分流，几路声源可以同时开着。 */
@@ -584,6 +582,8 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
                 ext = "wav"
             }
         }
+        /* 原文留一份在同一个目录：列出来时标题取它。文件名是哈希，反推不回来。 */
+        runCatching { File(pendingDir, "$k.txt").writeText(text.take(80)) }
         return Clip(file, ext)
     }
 
@@ -823,12 +823,14 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         val rest = ArrayList<LedgerEntry>(64)
         onDisk.forEach { (k, f) ->
             if (!booked.add(k)) return@forEach
-            rest += LedgerEntry(k, "", "", f.lastModified(), DISK, pending = true, note = "没记账")
+            rest += LedgerEntry(k, "", "", f.lastModified(), DISK, pending = true)
         }
         indexOf(pendingDir).forEach { (k, f) ->
             if (f.length() <= 512) return@forEach
             if (!booked.add(k)) return@forEach
-            rest += LedgerEntry(k, "", "", f.lastModified(), DISK, pending = true, note = "还没念")
+            /* 合成就写了这一份，标题用它；没有的留空。 */
+            val said = runCatching { File(pendingDir, "$k.txt").readText() }.getOrNull().orEmpty()
+            rest += LedgerEntry(k, said, "", f.lastModified(), DISK, pending = true)
         }
         (alive + rest).sortedByDescending { it.at }
     }
@@ -852,6 +854,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         val out = ArrayList<File>(2)
         indexOf(cacheDir)[k]?.let { out += it }
         indexOf(pendingDir)[k]?.let { out += it }
+        File(pendingDir, "$k.txt").takeIf { it.isFile }?.let { out += it }
         return out
     }
 
@@ -894,6 +897,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         /* 删不掉的那几条留着账：销了账文件就成了谁也认不出的垃圾。 */
         if (removed.isNotEmpty()) {
             touch()
+            removed.forEach { k -> runCatching { File(pendingDir, "$k.txt").delete() } }
             ledgerSave(ledgerLoad().filterNot { it.key.lowercase() in removed })
         }
         onTick?.invoke(n)
