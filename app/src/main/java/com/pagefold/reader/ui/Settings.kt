@@ -123,6 +123,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
+import com.pagefold.reader.kit.LocalListRoom
 
 // ─────────────────────────────────────────────────────────────
 // 路由
@@ -295,7 +296,7 @@ private fun TuneScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
+        LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current), contentPadding = PaddingValues(bottom = 30.dp)) {
 
             item { Head() }
 

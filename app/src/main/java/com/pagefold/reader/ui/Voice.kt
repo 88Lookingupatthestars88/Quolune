@@ -92,6 +92,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import com.pagefold.reader.kit.LocalListRoom
 
 /** 情绪档。写了就按写的来，没写就按选的那档。 */
 val STYLES = listOf("平静", "温和", "严肃", "激昂", "悲伤", "欢快")
@@ -141,6 +142,8 @@ fun VoiceScreen(
     var renaming by remember { mutableStateOf<String?>(null) }
     /** 等着确认的那一副自造音色。 */
     var dropAsk by remember { mutableStateOf<Voice?>(null) }
+    /** 批量删除那张确认纸开着没有。 */
+    var bulkAsk by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose { /* 试听不随页面销毁，见 Audition */ }
@@ -299,7 +302,7 @@ fun VoiceScreen(
     val canClone = s.engines.any { it.on && CloneApi.shape(it.protocol, it.base ?: "") != null }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+        LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current), contentPadding = PaddingValues(bottom = 88.dp)) {
 
             item {
                 // 台头两行（主标题 + 一句话），下面跟现状：几副、在用谁；开了多家时再列一行家名。
@@ -431,9 +434,12 @@ fun VoiceScreen(
                         fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp,
                     )
                     Spacer(Modifier.weight(1f))
-                    if (!grouping) {
-                        IconBtn(Icons.Filled.Settings, "编辑分组", { grouping = true }, size = 34.dp)
-                    }
+                    IconBtn(
+                        Icons.Filled.Settings,
+                        if (grouping) "退出勾选" else "编辑分组",
+                        { grouping = !grouping; picking = emptySet() },
+                        size = 34.dp,
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
             }
@@ -608,6 +614,34 @@ modifier = Modifier.fillMaxWidth()
 }
 
 
+        /* 勾选的操作条：贴在列表下面，纸要压住它，所以排在所有纸前面。 */
+        if (grouping) {
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(skin.surface)
+                    .padding(bottom = LocalListRoom.current)
+                    .padding(horizontal = Sz.gutter, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("勾了 ${picking.size} 副", fontSize = 11.sp, color = skin.inkDim)
+                Spacer(Modifier.weight(1f))
+                Btn(
+                    "删掉",
+                    { bulkAsk = true },
+                    BtnKind.DANGER,
+                    enabled = picking.any { id -> pool.any { it.id == id && !it.builtin } },
+                )
+                Spacer(Modifier.width(8.dp))
+                Btn(
+                    "放进组",
+                    { foldName = ""; askFold = true },
+                    BtnKind.PRIMARY,
+                    enabled = picking.isNotEmpty(),
+                )
+            }
+        }
+
 if (creating) {
 NewVoice(
 s = s,
@@ -688,6 +722,29 @@ onClose = { dropAsk = null },
 )
 }
 
+if (bulkAsk) {
+    val cut = picking.mapNotNull { id -> pool.firstOrNull { it.id == id } }.filter { !it.builtin }
+    ConfirmSheet(
+        title = "删掉这 ${cut.size} 副？",
+        body = "自造的音色删了就没了。用过它的角色要重新挑一副。",
+        ok = "删掉",
+        kind = BtnKind.DANGER,
+        onOk = {
+            cut.forEach { v ->
+                app.box.remove(v.id)
+                app.vtune.drop(v.id)
+                folds = app.folds.forget(v.id)
+            }
+            custom = app.box.custom()
+            picking = emptySet()
+            bulkAsk = false
+            refresh++
+            msg = "删掉了 ${cut.size} 副"
+        },
+        onClose = { bulkAsk = false },
+    )
+}
+
 editing?.let { v ->
 EditVoice(
 app = app,
@@ -756,29 +813,6 @@ refresh++
 },
 )
 }
-
-        /* 编辑分组时这一条贴底：勾选在下面的长列表里，动作不能跟着跑到顶上去。 */
-        if (grouping) {
-            Row(
-                Modifier.align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(skin.surface)
-                    .padding(horizontal = Sz.gutter, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("勾了 ${picking.size} 副", fontSize = 11.sp, color = skin.inkDim)
-                Spacer(Modifier.width(10.dp))
-                Btn(
-                    "放进组",
-                    { foldName = ""; askFold = true },
-                    BtnKind.PRIMARY,
-                    Modifier.weight(1f),
-                    enabled = picking.isNotEmpty(),
-                )
-                Spacer(Modifier.width(8.dp))
-                Btn("取消", { grouping = false; picking = emptySet() }, BtnKind.GHOST)
-            }
-        }
 
 (busy ?: msg)?.let { Toast(it) { if (busy == null) msg = null } }
 }

@@ -32,11 +32,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -55,6 +59,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +85,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -1033,5 +1041,119 @@ fun SealMark(word: String, side: Dp = 46.dp, modifier: Modifier = Modifier) {
                 )
             }
         }
+    }
+}
+
+
+// ─────────────────────────────────────────────────────────────
+// 滚轮：一列数，中间那一格就是选中的值
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 闹钟那种滚轮。甩一下自己停格，停稳才把值交出去。
+ *
+ * @param value 当前值，必须落在 [range] 里
+ * @param onPick 停稳后回调。滚动途中一个数都不报
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun Wheel(
+    value: Int,
+    range: IntRange,
+    onPick: (Int) -> Unit,
+    unit: String,
+    modifier: Modifier = Modifier,
+    height: Dp = 150.dp,
+) {
+    val s = LocalSkin.current
+    val n = range.count()
+    val first = range.first
+    val itemH = 30.dp
+    val px = with(LocalDensity.current) { itemH.toPx() }
+    fun at(v: Int): Int = (v - first).coerceIn(0, n - 1)
+
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = at(value))
+    val scope = rememberCoroutineScope()
+    /* 上下各留半屏的空：第一格和最后一格才滚得到正中。 */
+    val pad = ((height - itemH) / 2).coerceAtLeast(0.dp)
+    val pick = rememberUpdatedState(onPick)
+
+    /* 已经交出去的那个数。外面的值回来等于它，就不再滚一遍。 */
+    var sent by remember { mutableIntStateOf(value) }
+
+    /* 外面点了预设、或者整组数被改写：滚过去。滚的是它自己，不碰正在滚的那一列。 */
+    LaunchedEffect(value) {
+        if (value == sent) return@LaunchedEffect
+        sent = value
+        state.animateScrollToItem(at(value))
+    }
+
+    /*
+     * 停稳才报。滚的途中不报 —— 半路那个数被当成选定，就是「拨到 15 秒变成 30 分」的来处。
+     * 停稳之后 index 不会再变，等一帧再读。
+     */
+    LaunchedEffect(state, px) {
+        snapshotFlow { state.isScrollInProgress }.collect { moving ->
+            if (moving) return@collect
+            delay(50)
+            /* 这 50 毫秒里手又推了一下：这一趟作废，等下一次停稳。 */
+            if (state.isScrollInProgress) return@collect
+            val i = state.firstVisibleItemIndex
+            val off = state.firstVisibleItemScrollOffset
+            /* 上下留的空是格高的整数倍：第 i 项顶上还压着不到半格时它正中，过半格就轮到下一项。 */
+            val idx = (i + if (off * 2 >= px) 1 else 0).coerceIn(0, n - 1)
+            val v = first + idx
+            if (v == sent) return@collect
+            sent = v
+            pick.value(v)
+        }
+    }
+
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        LazyColumn(
+            state = state,
+            flingBehavior = rememberSnapFlingBehavior(state),
+            contentPadding = PaddingValues(vertical = pad),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth().height(height),
+        ) {
+            items(count = n) { i ->
+                Box(
+                    Modifier.height(itemH).fillMaxWidth()
+                        .tap { scope.launch { state.animateScrollToItem(i) } },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "%02d".format(first + i),
+                        fontSize = 18.sp,
+                        color = s.ink,
+                        fontFamily = s.numFont,
+                        maxLines = 1,
+                        /*
+                         * 缩放与浓淡在绘制层算：那里读滚动状态只重画这一格，不进重组。
+                         * 写进 Text 参数的话，滚一格整列六十项全重组一遍。
+                         */
+                        modifier = Modifier.graphicsLayer {
+                            val c = state.firstVisibleItemIndex + state.firstVisibleItemScrollOffset / px
+                            val d = abs(i - c).coerceAtMost(2f)
+                            val k = when {
+                                d < 0.5f -> 1.22f
+                                d < 1.5f -> 0.9f
+                                else -> 0.72f
+                            }
+                            scaleX = k
+                            scaleY = k
+                            alpha = when {
+                                d < 0.5f -> 1f
+                                d < 1.5f -> 0.4f
+                                else -> 0.16f
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(unit, fontSize = 10.sp, color = s.inkFaint)
     }
 }

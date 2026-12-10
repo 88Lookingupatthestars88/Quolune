@@ -53,6 +53,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.pagefold.reader.kit.LocalListRoom
 
 /** 备着的一本书。 */
 private data class CachedBook(val id: String, val title: String, val chs: Int, val bytes: Long)
@@ -158,7 +159,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                         Empty(Icons.Default.PlayArrow, "这里空着", "还没有备下的章。")
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current),
                             contentPadding = PaddingValues(start = Sz.gutter, end = Sz.gutter, bottom = 30.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -180,7 +181,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                         Empty(Icons.Default.PlayArrow, "这里空着", "这一本还没备下章。")
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current),
                             contentPadding = PaddingValues(start = Sz.gutter, end = Sz.gutter, bottom = 30.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -203,7 +204,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                         Empty(Icons.Default.PlayArrow, "这里空着", "这一章没有备下的句子。")
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current),
                             contentPadding = PaddingValues(start = Sz.gutter, end = Sz.gutter, bottom = 30.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {

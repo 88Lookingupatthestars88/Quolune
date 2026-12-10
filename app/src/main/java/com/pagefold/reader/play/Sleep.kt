@@ -24,9 +24,10 @@ object Sleep {
         return d > 0L && SystemClock.elapsedRealtime() >= d
     }
 
-    fun start(minutes: Int) {
-        val m = minutes.coerceIn(1, 600)
-        deadline = SystemClock.elapsedRealtime() + m * 60_000L
+    /** 定多少秒。滚轮拨出来的就是秒，一分钟以下也认。 */
+    fun startSec(seconds: Int) {
+        val s = seconds.coerceIn(1, 86_400)
+        deadline = SystemClock.elapsedRealtime() + s * 1000L
     }
 
     fun stop() { deadline = 0L }

@@ -38,6 +38,13 @@ val DOCK_ITEMS: List<String> = listOf("书房", "音色", "试听", "定音", "�
 
 val DockHeight = 52.dp
 
+/**
+ * 屏幕底部让给底栏与键盘的那一段高度。
+ *
+ * 列表铺到屏幕底会被底栏压住，自己让开这一段；纸要盖住底栏，所以纸不让。
+ */
+val LocalListRoom = androidx.compose.runtime.compositionLocalOf { 0.dp }
+
 @Composable
 fun Dock(tab: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
     val s = LocalSkin.current

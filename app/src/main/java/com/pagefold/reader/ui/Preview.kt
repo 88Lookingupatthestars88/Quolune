@@ -57,6 +57,7 @@ import com.pagefold.reader.voice.Why
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.pagefold.reader.kit.LocalListRoom
 
 /** 试听。只有单句：挑一副音色、写一句话、点试听。 */
 @Composable
@@ -148,7 +149,7 @@ fun PreviewScreen(
         }
     }
 
-    LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp)) {
+    LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current), contentPadding = PaddingValues(bottom = 26.dp)) {
 
         item {
             Column(Modifier.fillMaxWidth().statusBarsPadding()) {

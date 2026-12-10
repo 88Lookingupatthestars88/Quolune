@@ -85,6 +85,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import com.pagefold.reader.kit.LocalListRoom
 
 @Composable
 fun LibraryScreen(
@@ -162,7 +163,7 @@ EmptyShelf(launchImport)
 LazyVerticalGrid(
 state = grid,
 columns = GridCells.Fixed(2),
-modifier = Modifier.fillMaxSize(),
+modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current),
 contentPadding = PaddingValues(
 start = Sz.gutter, end = Sz.gutter, top = 4.dp, bottom = 54.dp
 ),

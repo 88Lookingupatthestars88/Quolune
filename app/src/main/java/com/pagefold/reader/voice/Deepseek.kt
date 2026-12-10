@@ -36,7 +36,7 @@ object Deepseek {
             val parts = ArrayList<ByteArray>(pieces.size)
             // 一段一段来：这家按在途请求数限流，同时开几路只会等更久。
             pieces.forEach { parts.add(one(base, key, it, voice)) }
-            Wav.join(parts)
+            Wav.join(parts) ?: throw IOException("这几段没接起来，重来")
         }
 
     private fun one(base: String, key: String, text: String, voice: String): ByteArray {

@@ -50,54 +50,80 @@
         android:gravity="center_vertical">
 
         <TextView
-            android:id="@+id/nc_prev"
-            android:layout_width="wrap_content"
+            android:id="@+id/nc_ch_prev"
+            android:layout_width="0dp"
+            android:layout_weight="1"
             android:layout_height="28dp"
             android:background="@drawable/note_btn"
             android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:text="@string/note_ch_prev"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/nc_prev"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="28dp"
+            android:layout_marginStart="2dp"
+            android:background="@drawable/note_btn"
+            android:gravity="center"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
             android:text="@string/note_prev"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/nc_toggle"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
+            android:layout_weight="1"
             android:layout_height="28dp"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="2dp"
             android:background="@drawable/note_btn_strong"
             android:gravity="center"
-            android:paddingStart="13dp"
-            android:paddingEnd="13dp"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
             android:text="@string/note_pause"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/nc_next"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
+            android:layout_weight="1"
             android:layout_height="28dp"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="2dp"
             android:background="@drawable/note_btn"
             android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
             android:text="@string/note_next"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <TextView
+            android:id="@+id/nc_ch_next"
             android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:layout_height="28dp"
+            android:layout_marginStart="2dp"
+            android:background="@drawable/note_btn"
+            android:gravity="center"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:text="@string/note_ch_next"
+            android:textSize="11sp" />
+
 
         <TextView
             android:id="@+id/nc_close"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
+            android:layout_weight="1"
             android:layout_height="28dp"
             android:background="@drawable/note_btn"
             android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
             android:text="@string/note_quit"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

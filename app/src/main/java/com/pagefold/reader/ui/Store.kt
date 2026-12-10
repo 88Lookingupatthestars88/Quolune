@@ -64,6 +64,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.pagefold.reader.kit.LocalListRoom
 
 /** 家底里的那几本账。 */
 enum class StoreKind(val title: String) {
@@ -246,7 +247,7 @@ fun StoreScreen(
 
                 LazyColumn(
                     state = list,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current),
                     contentPadding = PaddingValues(start = Sz.gutter, end = Sz.gutter, bottom = 30.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

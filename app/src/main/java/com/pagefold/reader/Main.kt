@@ -278,8 +278,10 @@ private fun Home(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
             val room = if (imeDp > 0.dp) imeDp
             else DockHeight + with(dens) { WindowInsets.navigationBars.getBottom(this).toDp() }
             Box(Modifier.fillMaxSize()) {
+                /* 底栏画在下层。列表照 [LocalListRoom] 自己让开这一段，纸盖在它上面、铺到屏幕底。 */
                 Dock(tab, onPick = { tab = it }, modifier = Modifier.align(Alignment.BottomCenter))
-                Box(Modifier.fillMaxSize().statusBarsPadding().padding(bottom = room)) {
+                CompositionLocalProvider(com.pagefold.reader.kit.LocalListRoom provides room) {
+                Box(Modifier.fillMaxSize().statusBarsPadding()) {
                     // 四个页各自记住自己滑到哪儿。放这一层，切页时组合被销毁也不会丢。
                     when (tab) {
                         0 -> LibraryScreen(
@@ -291,6 +293,7 @@ private fun Home(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
                         4 -> AboutScreen(s, app, list = scroll[3], onShow = { legal = it })
                         else -> SettingsScreen(s, app, list = scroll[2])
                     }
+                }
                 }
             }
         }

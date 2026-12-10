@@ -18,10 +18,10 @@ object Join {
      * 这两段能不能接在一起。
      *
      * 只认容器和波形参数，不认音色和调门 —— 两个人一来一回正是最该接起来的时候。
+     * mp3 一律不接：几段 mp3 顺着连起来，头里那个帧数只算第一段，时长、进度全对不上。
      */
     fun same(a: Clip, b: Clip): Boolean {
-        if (a.ext != b.ext) return false
-        if (a.ext != "wav") return true
+        if (a.ext != "wav" || b.ext != "wav") return false
         val fa = fmtOf(a.file) ?: return false
         val fb = fmtOf(b.file) ?: return false
         return fa.contentEquals(fb)
@@ -38,23 +38,14 @@ object Join {
     fun of(parts: List<Clip>, out: File, marks: MutableList<Long>? = null): File? {
         if (parts.size < 2) return null
         val bodies = ArrayList<ByteArray>(parts.size)
-        val sizes = ArrayList<Int>(parts.size)
         for (p in parts) {
             val b = runCatching { p.file.readBytes() }.getOrNull() ?: return null
             if (b.size < 512) return null
-            val body = stripTag(b)
-            bodies.add(body)
-            /* 头只留第一份，后面的头不计进时长。 */
-            sizes.add(payload(body))
+            bodies.add(stripTag(b))
         }
-        val merged = runCatching { Wav.join(bodies) }.getOrNull() ?: return null
+        /* 少一段也当接不上：接出来的东西会少几段声音，而账上照样记成念过。 */
+        val merged = runCatching { Wav.join(bodies, marks) }.getOrNull() ?: return null
         if (merged.size < 512) return null
-        if (marks != null) {
-            marks.clear()
-            var at = 0L
-            for (n in sizes) { at += n; marks.add(at) }
-            marks.add(merged.size.toLong())
-        }
         return runCatching {
             val tmp = File(out.parentFile, out.name + "." + System.nanoTime().toString(36) + ".part")
             tmp.writeBytes(merged)
@@ -64,26 +55,6 @@ object Join {
             }
             out
         }.getOrNull()
-    }
-
-    /** 这一段里真正是音频的字节数。wav 取 data 块，别的取全长。 */
-    private fun payload(b: ByteArray): Int {
-        if (b.size < 12) return b.size
-        if (b[0] != 'R'.code.toByte() || b[1] != 'I'.code.toByte()) return b.size
-        var i = 12
-        var guard = 0
-        while (i + 8 <= b.size && guard++ < 64) {
-            val id = String(b, i, 4, Charsets.US_ASCII)
-            val n = (b[i + 4].toInt() and 0xFF) or ((b[i + 5].toInt() and 0xFF) shl 8) or
-                ((b[i + 6].toInt() and 0xFF) shl 16) or ((b[i + 7].toInt() and 0xFF) shl 24)
-            if (id == "data") {
-                val real = if (n <= 0 || i + 8L + n > b.size) b.size - i - 8 else n
-                return real
-            }
-            if (n < 0 || i + 8 + n > b.size) return b.size
-            i += 8 + n + (n and 1)
-        }
-        return b.size
     }
 
     /* ID3 头只能出现在文件开头，接在中间会被当成一帧去解。 */

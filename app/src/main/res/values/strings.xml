@@ -8,8 +8,10 @@
     <string name="sc_voice">音色</string>
     <string name="sc_off">这一项现在打不开</string>
 
+    <string name="note_ch_prev">上一章</string>
     <string name="note_prev">上一句</string>
     <string name="note_next">下一句</string>
+    <string name="note_ch_next">下一章</string>
     <string name="note_pause">暂停</string>
     <string name="note_play">播放</string>
     <string name="note_quit">退出</string>

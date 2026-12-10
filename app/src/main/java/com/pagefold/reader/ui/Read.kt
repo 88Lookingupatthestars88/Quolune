@@ -155,6 +155,7 @@ import com.pagefold.reader.kit.PickChip
 import com.pagefold.reader.kit.Paper
 import com.pagefold.reader.kit.T
 import com.pagefold.reader.kit.tap
+import com.pagefold.reader.kit.Wheel
 import com.pagefold.reader.play.BookPlayer
 import com.pagefold.reader.play.Feed
 import com.pagefold.reader.play.Sleep
@@ -569,6 +570,10 @@ private class Laid(
     /** 原文位置 → 排好的那串字里的位置。 */
     fun rendered(abs: Int): Int {
         if (sa.isEmpty()) return 0
+        /* 章名那一段没排进正文，回它自己那一段；落到第一段头上就成了念章名、亮正文。 */
+        if (leadFrom >= 0 && abs < sa[0]) {
+            return (abs - leadFrom).coerceIn(0, headLen - 2)
+        }
         if (abs <= sa[0]) return ss[0]
         var lo = 0
         var hi = sa.size - 1
@@ -1226,9 +1231,10 @@ fun ReadScreen(
     }
 
     var sleepLeft by remember { mutableIntStateOf(Sleep.leftSec()) }
-    /* 这一本的念速从它自己的档案里读回来。 */
+    /* 这一本的念速从它自己的档案里读回来。手上的 book 可能是进这一页之前的快照，按 id 再取一次。 */
     var bookRate by remember(book.id) {
-        mutableIntStateOf(bookNow.rate.takeIf { it in 50..300 } ?: 0)
+        val saved = app.shelf.find(book.id)?.rate ?: book.rate
+        mutableIntStateOf(saved.takeIf { it in 50..300 } ?: 0)
     }
     LaunchedEffect(bookNow.rate) {
         val r = bookNow.rate
@@ -2230,7 +2236,8 @@ fun ReadScreen(
                              * 不记「已经对齐」，等手松了下一句还来。
                              */
                             BookPlayer.flow.collect { st ->
-                                if (!st.playing || st.srcStart < 0) return@collect
+                                /* 不认 playing：暂停着按「上一句 / 下一句」位置也会动，那一页照样要翻过去。 */
+                                if (st.srcStart < 0) return@collect
                                 if (!BookPlayer.owns(book.id)) return@collect
                                 val at0 = st.chapter to st.srcStart
                                 if (at0 == last) return@collect
@@ -2624,7 +2631,8 @@ fun ReadScreen(
                          */
                         LaunchedEffect(list, a, book.id, alignTick) {
                             BookPlayer.flow.collect { st ->
-                                if (!st.playing || st.srcStart < 0) return@collect
+                                /* 同上：暂停着挪位置，画面也得跟过去。 */
+                                if (st.srcStart < 0) return@collect
                                 if (!BookPlayer.owns(book.id)) return@collect
                                 if (sel.on || dragging) return@collect
                                 if (list.isScrollInProgress) return@collect
@@ -2747,7 +2755,8 @@ fun ReadScreen(
                         if (effNow.turn != TurnMode.FLIP && a2 != null) {
                             scope.launch { list.scrollToItem(a2.blockOf(a2.chStart.getOrElse(ch) { 0 })) }
                         }
-                        /* 念着的时候不换声音：下一句念出来，画面自己回到耳朵那一处。 */
+                        /* 声音跟着走。只翻画面的话，跟读下一秒就把这一页拉回耳朵还在的那一章。 */
+                        if (BookPlayer.holds(book.id)) BookPlayer.holder?.jump(ch)
                     }
                 },
                 onNextCh = {
@@ -2757,6 +2766,7 @@ fun ReadScreen(
                         if (effNow.turn != TurnMode.FLIP && a2 != null) {
                             scope.launch { list.scrollToItem(a2.blockOf(a2.chStart.getOrElse(ch) { 0 })) }
                         }
+                        if (BookPlayer.holds(book.id)) BookPlayer.holder?.jump(ch)
                     }
                 },
                 onPrevLine = { stepLine(-1) },
@@ -2802,18 +2812,15 @@ fun ReadScreen(
         // 念多快 / 听到哪 / 定时关闭都挂在这一层。放进控制条那个 Box 会被它的高度裁掉。
         if (rateOpen) {
             SheetPop(title = "念多快", onClose = { rateOpen = false }) {
-                FlowChips(
-                    com.pagefold.reader.field.Caps.SPEEDS.map {
-                        it to com.pagefold.reader.field.Caps.speedText(it)
+                RatePanel(
+                    rate = rate,
+                    onPick = { r ->
+                        bookRate = r
+                        app.shelf.setRate(book.id, r)
+                        bookNow = bookNow.copy(rate = r)
+                        BookPlayer.holder?.setRate(r)
                     },
-                    rate,
-                ) { r ->
-                    bookRate = r
-                    app.shelf.setRate(book.id, r)
-                    bookNow = bookNow.copy(rate = r)
-                    BookPlayer.holder?.setRate(r)
-                    rateOpen = false
-                }
+                )
             }
         }
         /* 连听几章。数含此刻这一章，1 就是念完本章停。 */
@@ -2875,8 +2882,8 @@ fun ReadScreen(
         if (timerOpen) {
             TimerPop(
                 leftSec = sleepLeft,
-                onStart = { m ->
-                    Sleep.start(m)
+                onStart = { sec ->
+                    Sleep.startSec(sec)
                     sleepLeft = Sleep.leftSec()
                     timerOpen = false
                 },
@@ -4634,15 +4641,16 @@ private fun Desk(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Tap("上一句", onPrevLine)
-                Spacer(Modifier.width(5.dp))
+                /* 章在外、句在里，播放键坐中间。 */
                 Tap("上一章", onPrevCh, small = true)
-                Spacer(Modifier.width(9.dp))
+                Spacer(Modifier.width(4.dp))
+                Tap("上一句", onPrevLine)
+                Spacer(Modifier.width(8.dp))
                 BigPause(playing, onPlay)
-                Spacer(Modifier.width(9.dp))
-                Tap("下一章", onNextCh, small = true)
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(8.dp))
                 Tap("下一句", onNextLine)
+                Spacer(Modifier.width(4.dp))
+                Tap("下一章", onNextCh, small = true)
             }
 
             Spacer(Modifier.height(8.dp))
@@ -4711,7 +4719,54 @@ private fun SheetPop(title: String, onClose: () -> Unit, content: @Composable ()
     Paper(title = title, onClose = onClose) { content() }
 }
 
-/** 念到几时停。六个常用的点横着排，点一下就是它；要别的数自己加减。 */
+/** 念多快。上面七档点一下就走，下面滑块在 0.5–3.0 之间每格 0.1。 */
+@Composable
+private fun RatePanel(rate: Int, onPick: (Int) -> Unit) {
+    val s = LocalSkin.current
+    val speeds = com.pagefold.reader.field.Caps.SPEEDS
+    /* 拖动中只改这一处数字，抬手才交出去：每帧 setRate 会连带着落盘、刷通知。 */
+    var live by remember { mutableFloatStateOf(rate / 100f) }
+    val now = (live * 10).roundToInt() * 10
+
+    /* 点七档：滑块跟着滑过去，面板留着，还能接着细调。 */
+    FlowChips(speeds.map { it to com.pagefold.reader.field.Caps.speedText(it) }, now) { v ->
+        live = v / 100f
+        onPick(v)
+    }
+
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+        T("拖动细调，每格 0.1", size = 11, color = s.inkFaint, modifier = Modifier.weight(1f))
+        T(
+            com.pagefold.reader.field.Caps.speedText(now),
+            size = 20,
+            color = s.flame,
+            weight = FontWeight.Medium,
+        )
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        T("0.5", size = 10, color = s.inkFaint)
+        Slider(
+            value = live.coerceIn(0.5f, 3f),
+            /* 拖的时候就按 0.1 归整：手感是格子的，不会滑出 1.37 这种数。 */
+            onValueChange = { live = ((it * 10).roundToInt() / 10f).coerceIn(0.5f, 3f) },
+            /* 抬手才落到播放器。面板不关，想再调接着拖。 */
+            onValueChangeFinished = { onPick((live * 10).roundToInt() * 10) },
+            valueRange = 0.5f..3f,
+            colors = SliderDefaults.colors(
+                thumbColor = s.flame,
+                activeTrackColor = s.flame,
+                inactiveTrackColor = s.panelSink,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+            ),
+            modifier = Modifier.weight(1f).height(34.dp),
+        )
+        T("3.0", size = 10, color = s.inkFaint)
+    }
+}
+
+/** 念到几时停。三列滚轮拨时分秒，下面一排常用档点一下就走。 */
 @Composable
 private fun TimerPop(
     leftSec: Int,
@@ -4720,8 +4775,14 @@ private fun TimerPop(
     onClose: () -> Unit,
 ) {
     val s = LocalSkin.current
-    val marks = listOf(15, 30, 45, 60, 90, 120)
-    var mins by remember { mutableIntStateOf(if (leftSec > 0) (leftSec / 60).coerceIn(1, 180) else 30) }
+    /* 一律按秒记。拨到 47 秒就停 47 秒，没有五分钟地板。 */
+    val start0 = remember { if (leftSec > 0) leftSec.coerceIn(1, 86_400) else 30 * 60 }
+    /* 三列各自记自己那一格。整组从总秒数反推的话，拨秒会顺手把分钟推回旧值。 */
+    var hh by remember { mutableIntStateOf(start0 / 3600) }
+    var mm by remember { mutableIntStateOf((start0 % 3600) / 60) }
+    var ss by remember { mutableIntStateOf(start0 % 60) }
+    val sum = hh * 3600 + mm * 60 + ss
+    val presets = listOf(5, 10, 15, 30, 45, 60, 90, 120)
 
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().background(s.scrim))
@@ -4738,12 +4799,11 @@ private fun TimerPop(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 T("念到几时停", size = 16, weight = FontWeight.Medium, modifier = Modifier.weight(1f))
                 // 一张能滑出来的纸，得有一处明说的出口。
-                // 只有底下那颗「算了」，人往上找半天找不到关的地方。
                 IconBtn(Icons.Default.Close, "关上", onClose, size = 30.dp)
             }
             // 正在走的时候，这里就是一块表。不给它位置，人只能去猜还剩多少。
             if (leftSec > 0) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
                     T(Sleep.mmss(leftSec), size = 42, color = s.flame, weight = FontWeight.Medium)
                     Spacer(Modifier.width(9.dp))
@@ -4752,52 +4812,24 @@ private fun TimerPop(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-            marks.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { m ->
-                        val on = mins == m
-                        Box(
-                            Modifier.weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (on) s.flame else s.panelSink)
-                                .tap {
-                                    mins = m
-                                }
-                                .padding(vertical = 13.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(
-                                    "$m",
-                                    fontSize = 17.sp,
-                                    color = if (on) s.onFlame else s.ink,
-                                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                                )
-                                Spacer(Modifier.width(2.dp))
-                                Text(
-                                    "分",
-                                    fontSize = 9.sp,
-                                    color = if (on) s.onFlame else s.inkFaint,
-                                    modifier = Modifier.padding(bottom = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            /* 三列各拨各的，互不推挤：拨秒不会顺手把分钟挪走。 */
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Wheel(hh, 0..23, { hh = it }, "时", Modifier.weight(1f), height = 130.dp)
+                Wheel(mm, 0..59, { mm = it }, "分", Modifier.weight(1f), height = 130.dp)
+                Wheel(ss, 0..59, { ss = it }, "秒", Modifier.weight(1f), height = 130.dp)
             }
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                T("自己定", size = 12, color = s.inkDim)
-                Spacer(Modifier.weight(1f))
-                Key("−") { if (mins - 5 >= 1) mins -= 5 }
-                Box(
-                    Modifier.width(78.dp).height(38.dp)
-                        .clip(RoundedCornerShape(9.dp)).background(s.panelSink),
-                    contentAlignment = Alignment.Center
-                ) { T("$mins 分", size = 15, color = s.ink) }
-                Key("+") { if (mins + 5 <= 180) mins += 5 }
+
+            Spacer(Modifier.height(8.dp))
+            /* 常用档。点一下三列自己滚过去。 */
+            FlowChips(presets.map { it * 60 to "$it 分" }, sum) { v ->
+                hh = v / 3600
+                mm = (v % 3600) / 60
+                ss = v % 60
             }
 
             Spacer(Modifier.height(14.dp))
@@ -4806,8 +4838,8 @@ private fun TimerPop(
                 else Btn("算了", onClose, BtnKind.GHOST, Modifier.weight(1f))
                 Btn("就这么定", {
                     // 定时这条链上任何一步出错（都是老接口），都不该把整个阅读页带走。
-                    runCatching { onStart(mins) }
-                }, BtnKind.PRIMARY, Modifier.weight(1f))
+                    if (sum > 0) runCatching { onStart(sum) }
+                }, BtnKind.PRIMARY, Modifier.weight(1f), enabled = sum > 0)
             }
         }
     }

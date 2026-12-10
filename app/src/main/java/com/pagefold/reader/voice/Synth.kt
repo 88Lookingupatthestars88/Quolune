@@ -214,10 +214,14 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
      */
     fun sweepKeep(days: Int): Int {
         if (days <= 0) return 0
-        val cut = System.currentTimeMillis() - days * 24L * 3600 * 1000
+        val now = System.currentTimeMillis()
+        val cut = now - days * 24L * 3600 * 1000
+        /* 没念过的那几条只是等着念的中间物，比念过的先清：留多久那是给听得到的段落定的。 */
+        val cutHold = now - minOf(days, 3) * 24L * 3600 * 1000
         /* 按 ledger 算：念过的按记账时刻，还没念的按落盘时刻，一本书都不漏。 */
         val old = synchronized(bookLock) {
-            ledger().filter { it.at in 1 until cut }.map { it.key }
+            ledger().filter { if (it.pending) it.at in 1 until cutHold else it.at in 1 until cut }
+                .map { it.key }
         }
         if (old.isEmpty()) return 0
         /* 分批放锁：整批拿着锁删，播放那边要一直等它。 */
@@ -232,6 +236,13 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
             dir.listFiles()?.forEach { f ->
                 if (f.isFile && f.name.contains(".part") && f.lastModified() < cut) f.delete()
             }
+        }
+        /* 拼接件播完就删，漏下的在这儿收掉；它不该待在账本目录里。 */
+        File(ctx.cacheDir, "join").listFiles()?.forEach { f ->
+            if (f.isFile && f.lastModified() < cut) f.delete()
+        }
+        pendingDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("join-")) f.delete()
         }
     }
 
@@ -582,8 +593,11 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
                 ext = "wav"
             }
         }
-        /* 原文留一份在同一个目录：列出来时标题取它。文件名是哈希，反推不回来。 */
-        runCatching { File(pendingDir, "$k.txt").writeText(text.take(80)) }
+        /* 原文与这一段的音色各留一份：文件名是哈希，反推不回来，列出来要用它们。 */
+        runCatching {
+            File(pendingDir, "$k.txt").writeText(text.take(80))
+            File(pendingDir, "$k.who").writeText(v.name)
+        }
         return Clip(file, ext)
     }
 
@@ -828,9 +842,10 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         indexOf(pendingDir).forEach { (k, f) ->
             if (f.length() <= 512) return@forEach
             if (!booked.add(k)) return@forEach
-            /* 合成就写了这一份，标题用它；没有的留空。 */
+            /* 合成就写了这两份：原文当标题，音色当副行。没有的留空。 */
             val said = runCatching { File(pendingDir, "$k.txt").readText() }.getOrNull().orEmpty()
-            rest += LedgerEntry(k, said, "", f.lastModified(), DISK, pending = true)
+            val who = runCatching { File(pendingDir, "$k.who").readText() }.getOrNull().orEmpty()
+            rest += LedgerEntry(k, said, who, f.lastModified(), DISK, pending = true)
         }
         (alive + rest).sortedByDescending { it.at }
     }
@@ -855,6 +870,7 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         indexOf(cacheDir)[k]?.let { out += it }
         indexOf(pendingDir)[k]?.let { out += it }
         File(pendingDir, "$k.txt").takeIf { it.isFile }?.let { out += it }
+        File(pendingDir, "$k.who").takeIf { it.isFile }?.let { out += it }
         return out
     }
 
@@ -897,7 +913,10 @@ class Synth(private val ctx: Context, private val sys: SysVoice) {
         /* 删不掉的那几条留着账：销了账文件就成了谁也认不出的垃圾。 */
         if (removed.isNotEmpty()) {
             touch()
-            removed.forEach { k -> runCatching { File(pendingDir, "$k.txt").delete() } }
+            removed.forEach { k ->
+                runCatching { File(pendingDir, "$k.txt").delete() }
+                runCatching { File(pendingDir, "$k.who").delete() }
+            }
             ledgerSave(ledgerLoad().filterNot { it.key.lowercase() in removed })
         }
         onTick?.invoke(n)

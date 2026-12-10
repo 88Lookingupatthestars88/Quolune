@@ -18,7 +18,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -52,7 +58,7 @@ internal fun Paper(
     /* 返回键先收这张纸。纸是叠上去的，退的是最上面这一层。 */
     BackHandler { onClose() }
 
-    /* 纸铺满调用方给的那块地方。底部让位由调用方那一层做，这里不再加 inset。 */
+    /* 纸铺满整屏：背景一直铺到屏幕底，盖住底栏；内容让出导航条与键盘那一截。 */
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val cap = maxHeight * maxFraction
         Box(
@@ -70,6 +76,9 @@ internal fun Paper(
                 /* 纸和底下的遮罩不同色，靠色差分界。纸底贴着底栏，那里不再画线。 */
                 .background(s.surface, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                 .pointerInput(Unit) { detectTapGestures { } }
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+                )
                 .then(
                     if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier
                 )

@@ -1,5 +1,7 @@
 package com.pagefold.reader.voice
 
+import java.io.File
+
 /** 按句切段、把几段 wav 接成一条。DeepSeek 与百炼都是「一段一句、回来是 wav」的口。 */
 internal object Wav {
 
@@ -150,23 +152,35 @@ internal object Wav {
         return out
     }
 
-    /** 几段 wav 接成一条。不是 wav 的，顺着把字节接起来。 */
-    fun join(parts: List<ByteArray>): ByteArray {
-        if (parts.size == 1) return parts[0]
-        if (parts.any { it.size < 44 || it[0] != 'R'.code.toByte() }) {
-            val out = java.io.ByteArrayOutputStream()
-            parts.forEach { out.write(it) }
-            return out.toByteArray()
-        }
-        val fmt = fmtChunk(parts[0]) ?: run {
-            val out = java.io.ByteArrayOutputStream()
-            parts.forEach { out.write(it) }
-            return out.toByteArray()
-        }
+    /**
+     * 几段 wav 接成一条。
+     *
+     * 任何一段认不出 fmt / data、或波形参数与第一段不同,就返回 null。少一段也当接不上：
+     * 硬接出来是一条少了几段的音频，听着就是那句没念出来。
+     *
+     * @param marks 每段接完之后的音频字节数，末尾一补是总和。播放侧按它摊块边界。
+     */
+    fun join(parts: List<ByteArray>, marks: MutableList<Long>? = null): ByteArray? {
+        if (parts.size < 2) return null
+        val fmt = fmtChunk(parts[0]) ?: return null
         val body = java.io.ByteArrayOutputStream()
-        parts.forEach { p -> dataChunk(p)?.let { body.write(it) } }
+        marks?.clear()
+        var acc = 0L
+        for (p in parts) {
+            if (p.size < 44 || p[0] != 'R'.code.toByte()) return null
+            val f = fmtChunk(p) ?: return null
+            /* 采样率、声道、位深不一样的两段接起来，后面那段放出来是噪声。 */
+            if (!f.contentEquals(fmt)) return null
+            val d = dataChunk(p) ?: return null
+            if (d.size < 256) return null
+            body.write(d)
+            acc += d.size
+            marks?.add(acc)
+        }
         val data = body.toByteArray()
-        if (data.isEmpty()) return parts[0]
+        if (data.isEmpty()) return null
+        /* 末尾这一项是整条的音频字节数。播放侧要按「段数 + 1」判断这份表全不全。 */
+        marks?.add(acc)
 
         // 44 = RIFF 头 12 + fmt 块 8+16 + data 头 8
         val total = 36 + fmt.size + 8 + data.size
@@ -206,4 +220,43 @@ internal object Wav {
     private fun fmtChunk(b: ByteArray): ByteArray? = chunk(b, "fmt ")
 
     private fun dataChunk(b: ByteArray): ByteArray? = chunk(b, "data")
+
+    /**
+     * 这一段音频有多长，毫秒。按文件头算。
+     *
+     * 倍速下播放器报的 duration 不一定是媒体时长，两者一除高亮就跑到声音前面。
+     * 文件头里 data 的长度除以字节率是唯一真相。不是 PCM wav 的回 null。
+     */
+    fun ms(f: File): Long? = runCatching {
+        val n = f.length()
+        if (n < 44) return null
+        val head = f.inputStream().use { s -> ByteArray(minOf(4096L, n).toInt()).also { s.read(it) } }
+        if (head.size < 44) return null
+        if (head[0] != 'R'.code.toByte() || head[1] != 'I'.code.toByte()) return null
+        var i = 12
+        var byteRate = -1
+        var dataAt = -1L
+        var dataLen = -1L
+        var guard = 0
+        while (i + 8 <= head.size && guard++ < 64) {
+            val id = String(head, i, 4, Charsets.US_ASCII)
+            val size = le32(head, i + 4)
+            if (id == "fmt ") {
+                /* 字节率在 fmt 内容的第 8 格。 */
+                if (i + 8 + 12 > head.size) return null
+                byteRate = le32(head, i + 16)
+            } else if (id == "data") {
+                dataAt = i + 8L
+                dataLen = size.toLong()
+                break
+            }
+            if (size < 0 || i + 8 + size > head.size) return null
+            i += 8 + size + (size and 1)
+        }
+        if (byteRate <= 0 || dataAt < 0) return null
+        /* 头里的长度是占位时，按文件余下来的算。 */
+        val real = if (dataLen <= 0 || dataAt + dataLen > n) n - dataAt else dataLen
+        if (real <= 0) return null
+        real * 1000 / byteRate
+    }.getOrNull()
 }

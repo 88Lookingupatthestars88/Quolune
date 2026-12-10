@@ -95,6 +95,7 @@ import com.pagefold.reader.voice.Voice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.pagefold.reader.kit.LocalListRoom
 
 /** 派角。一本书一张表。三段：旁白和对白 → 角色 → 规则。 */
 @Composable
@@ -219,7 +220,11 @@ fun CastScreen(
         }
     }
 
-    val state = book?.let { Counts.of(it.id) } ?: Counts.IDLE
+    /* 进来先把数人的状态定下来再画。ensure 只读存档与句库标记。 */
+    val state = book?.let { b ->
+        remember(b.id) { Counts.ensure(app, b) }
+        Counts.of(b.id)
+    } ?: Counts.IDLE
 
     /* 书上还有多少句没认出来。 */
     val unsureN = remember(book?.id, cast.pins, state, com.pagefold.reader.book.Lines.tick.intValue) {
@@ -229,9 +234,6 @@ fun CastScreen(
 
     /* 书一进来就数，不等用户按。数完的那一刻把表重读一遍 —— 只在「正在数 → 数完」这一下读。 */
     var seen by remember(book?.id) { mutableStateOf(Counts.of(book?.id.orEmpty())) }
-    LaunchedEffect(book?.id) {
-        if (book != null) Counts.ensure(app, book)
-    }
     /*
      * 数人那条线只在「数完了」这一下重读名单。
      * 挂在快照流上，不订阅组合 —— 订阅的话每章进度一变，整页连同几百行名单都要重画。
@@ -401,7 +403,7 @@ fun CastScreen(
             }
 
             LazyColumn(
-                Modifier.fillMaxSize(),
+                Modifier.fillMaxSize().padding(bottom = LocalListRoom.current),
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 44.dp)
             ) {
                 // ── 一、旁白和对白 ────────────────────────
@@ -2594,8 +2596,7 @@ private fun ColumnScope.StepNames(
     }
     Spacer(Modifier.height(4.dp))
     T(
-        if (withLine) "这个数只是起手筛一遍。这一档只换句子 —— 想改人，回上一档选简单。"
-        else "这个数只是起手筛一遍。下面是「发」和「不发」：勾着的这一次才发，点一行就换。",
+        "这个数只是起手筛一遍。下面是「发」和「不发」：勾着的这一次才发，点一行就换。",
         size = 10, color = s.inkFaint,
     )
     Spacer(Modifier.height(10.dp))
@@ -2615,7 +2616,7 @@ private fun ColumnScope.StepNames(
         Column(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth()
-                    .then(if (withLine) Modifier else Modifier.tap { AiJob.flipGroup(members) })
+                    .tap { AiJob.flipGroup(members) }
                     .padding(vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2625,10 +2626,8 @@ private fun ColumnScope.StepNames(
                     modifier = Modifier.weight(1f), maxLines = 1,
                 )
                 T("${members.size} 人 · $lines 句", size = 9, color = s.inkFaint)
-                if (!withLine) {
-                    Spacer(Modifier.width(10.dp))
-                    Tick(hit, "发", "不发")
-                }
+                Spacer(Modifier.width(10.dp))
+                Tick(hit, "发", "不发")
                 Text(
                     if (open) "˅" else "›",
                     fontSize = 12.sp, color = s.inkFaint,
@@ -2658,10 +2657,7 @@ private fun ColumnScope.StepNames(
         val hit = p.name in AiJob.sent
         Column(
             Modifier.fillMaxWidth()
-                /* 分档，是用户定的：· 简单 —— 每行点一下「发 / 留」，人是这儿定的；· 详细 —— 只换那一句台词，人不动。 */
-                .then(
-                    if (withLine) Modifier else Modifier.tap { AiJob.flip(p.name) }
-                )
+                .tap { AiJob.flip(p.name) }
                 .padding(vertical = 7.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2671,11 +2667,9 @@ private fun ColumnScope.StepNames(
                     modifier = Modifier.weight(1f), maxLines = 1,
                 )
                 T("${p.lines} 句", size = 9, color = s.inkFaint)
-                if (!withLine) {
-                    Spacer(Modifier.width(10.dp))
-                    /* 两个字都要能读出「现在是什么状态」。 */
-                    Tick(hit, "发", "不发")
-                }
+                Spacer(Modifier.width(10.dp))
+                /* 两个字都要能读出「现在是什么状态」。 */
+                Tick(hit, "发", "不发")
             }
             if (withLine) {
                 Spacer(Modifier.height(2.dp))
@@ -2686,6 +2680,7 @@ private fun ColumnScope.StepNames(
                         size = 10, color = s.inkFaint,
                         modifier = Modifier.weight(1f), maxLines = 2,
                     )
+                    /* 这颗自己吃掉点击，不冒到整行那一下。 */
                     Text(
                         "换",
                         fontSize = 10.sp,
@@ -3193,8 +3188,7 @@ private fun ColumnScope.StepUnsurePick(
     T("发 $chosen 句 · $charsText", size = 13)
     Spacer(Modifier.height(4.dp))
     T(
-        "范围按书里写的章号填，跟下面那几行对得上：1 到 2 就是第1章和第2章。" +
-            "一轮最多 ${AiJob.ROUND_ASKS} 句，超了自动停，下一轮接着来。点章名进去可以只挑那几句。",
+        "这个数只是起手筛一遍。下面是「发」和「不发」：勾着的这一次才发，点一行就换。",
         size = 10, color = s.inkFaint,
     )
     Spacer(Modifier.height(10.dp))

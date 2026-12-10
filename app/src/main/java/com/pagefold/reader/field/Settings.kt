@@ -82,8 +82,8 @@ data class Settings(
     /** 念过的段落留多少天。0 = 一直留。 */
     val audioKeep: Int = 30,
     val gapMs: Int = 500,               // 段间间隔
-    val reqIntervalMs: Int = 600,       // 两次请求之间歇多久
-    val concurrency: Int = 2,           // 同时发几条
+    val reqIntervalMs: Int = 200,       // 两次请求之间歇多久
+    val concurrency: Int = 4,           // 同时发几条
     val retry: Int = 3,
     val retryDelayMs: Int = 1200,
 
@@ -246,7 +246,7 @@ private object EnginesCache {
 }
 
 /** 存档版本。抬一格就代表下面 read() 里要多一段迁移。 */
-const val REV = 5
+const val REV = 6
 
 class Field(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("field", Context.MODE_PRIVATE)
@@ -279,6 +279,10 @@ class Field(ctx: Context) {
         if (had < 2) out = out.copy(enginesJson = Engines.encode(out.engines.map { it.copy(on = false) }))
         // 请求间隔落在 100..2000，存档里更小的值抬到 100。
         if (had < 3 && out.reqIntervalMs >= 2000) out = out.copy(reqIntervalMs = 600)
+        /* 两个值都还是 2 与 600 才抬，自己调过的不动。 */
+        if (had < 6 && out.concurrency == 2 && out.reqIntervalMs == 600) {
+            out = out.copy(concurrency = 4, reqIntervalMs = 200)
+        }
         out.copy(uiRev = REV)
     }.getOrDefault(Settings(uiRev = REV))
 

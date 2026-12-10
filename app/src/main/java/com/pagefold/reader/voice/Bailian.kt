@@ -46,7 +46,7 @@ object Bailian {
             // 而且这一段本来就是要拼起来的，早一秒晚一秒没有区别。
             parts.add(one(base, key, model, piece, voice, lang))
         }
-        return@withContext Wav.join(parts)
+        return@withContext Wav.join(parts) ?: throw IOException("这几段没接起来，重来")
     }
 
     /** 一段：真的发一次请求。 */

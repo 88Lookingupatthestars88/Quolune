@@ -43,6 +43,7 @@ import com.pagefold.reader.kit.Ornament
 import com.pagefold.reader.kit.Rule
 import com.pagefold.reader.kit.Sz
 import com.pagefold.reader.kit.tap
+import com.pagefold.reader.kit.LocalListRoom
 
 /** 关于。一屏三件事：谁做的、它能干什么、想说话往哪儿说。 */
 @Composable
@@ -64,7 +65,7 @@ fun AboutScreen(
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
         state = list,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().padding(bottom = LocalListRoom.current),
         contentPadding = PaddingValues(bottom = 40.dp),
     ) {
         item {
