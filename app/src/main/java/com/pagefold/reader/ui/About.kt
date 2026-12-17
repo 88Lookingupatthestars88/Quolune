@@ -75,7 +75,7 @@ fun AboutScreen(
             }
         }
 
-        // 落款：名 + 出处。不放印 —— 两字朱印容易被认成别家的标。
+        // 落款：名 + 出处。不放印，两字朱印容易被认成别家的标。
         item {
             Column(Modifier.fillMaxWidth().padding(horizontal = Sz.gutter).padding(top = 24.dp)) {
                 Text(

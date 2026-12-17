@@ -220,17 +220,21 @@ private fun TuneScreen(
 
     fun relist() {
         val ledger = app.synth.ledger()
-        /* 段落那两行账，按账本算，不按目录算。 */
+        /* 段落那几行账按账本算，不按目录算。 */
         val read = ledger.filterNot { it.trial }
-        audioBytes = read.sumOf { app.synth.sizeOf(it.key, it.ext) }
-        audioCount = read.size
-        trialCount = ledger.count { it.trial }
+        val trialKeys = ledger.filter { it.trial }.mapTo(HashSet()) { it.key.lowercase() }
+        audioBytes = app.synth.diskUsage(trialKeys).first
+        /* 数的是段落：一段一行，库房里看到的行数就是这个。 */
+        audioCount = read.sumOf { com.pagefold.reader.voice.segCountOf(it) }
+        trialCount = ledger.filter { it.trial }.sumOf { com.pagefold.reader.voice.segCountOf(it) }
         /* 封面、书、底子、备章各自回填：四件事一件一件来，整屏只卡一下。 */
         val covers = app.shelf.coverDir(app).listFiles { f -> f.isFile }
         coverBytes = covers?.sumOf { it.length() } ?: 0L
         coverCount = app.shelf.all().count { it.cover.isNotBlank() }
         val books = app.shelf.dir().listFiles { f -> f.isFile } ?: emptyArray()
-        bookBytes = books.sumOf { it.length() }; bookCount = books.size
+        bookBytes = books.sumOf { it.length() } +
+            app.shelf.all().sumOf { com.pagefold.reader.book.Lines.sizeOf(app, it.id) }
+        bookCount = books.size
         val vf = File(app.filesDir, "voices.json")
         voiceBytes = if (vf.exists()) vf.length() else 0L
         voiceCount = app.box.custom().size
@@ -285,7 +289,7 @@ private fun TuneScreen(
         }
     }
 
-    /* 崩过才有的记录。读在列表外面 —— 列表 DSL 里不是可组合作用域，拿不到 remember。 */
+    /* 崩过才有的记录。读在列表外面，列表 DSL 里不是可组合作用域，拿不到 remember。 */
     val crashTxt = remember(app) {
         runCatching {
             listOf("last-crash.txt", "last-crash-player.txt")
@@ -433,7 +437,7 @@ private fun TuneScreen(
             // 这些不是声源：上面是把字念成声音，这里是替人拿主意。目前只给派角用。
             item { Rule(Modifier.padding(horizontal = Sz.gutter).padding(top = 22.dp)) }
             item { Chapter("接口") }
-            /* 这行字回答「这一节跟上面那七家有什么区别」——上面是把字念成声音，这里是「替人拿主意」，而且只服务派角那一件事。 */
+            /* 这行字回答「这一节跟上面那七家有什么区别」，上面是把字念成声音，这里是「替人拿主意」，而且只服务派角那一件事。 */
             item {
                 Box(Modifier.padding(horizontal = Sz.gutter).padding(bottom = 10.dp)) {
                     Text(
@@ -506,7 +510,7 @@ private fun TuneScreen(
                                     }
                                 }
                             }
-                            /* 这一行回答「为什么打开了它还是只从现成的里挑」——现造音色只有小米能做。 */
+                            /* 这一行回答「为什么打开了它还是只从现成的里挑」，现造音色只有小米能做。 */
                             Text(
                                 "只限 MiMo 引擎。",
                                 fontSize = 11.sp, color = skin.inkFaint,
@@ -599,51 +603,47 @@ private fun TuneScreen(
                 Box(Modifier.padding(horizontal = Sz.gutter)) {
                     Quiet {
                         Column(Modifier.padding(vertical = 4.dp)) {
-                            RowLine("按段落断语气") {
+                            RowLine("按句断语气") {
                                 Pill(s.cue) { app.field.edit { c -> c.copy(cue = it) } }
                             }
                             Hair()
-                            Bare("驿马（先备多少）")
                             Ruler(
-                                "起播先合多少字", s.leadChars.toFloat(), 60f, 400f, 20f,
-                                { app.field.edit { c -> c.copy(leadChars = it.roundToInt()) } },
-                                unit = "字", low = "60", high = "400",
-                                hint = "每章第一块的上限。起播只等这一块合完就出声，后面几块在后台接着合。调小出声更快，后面可能接不上。"
+                                "本次播放合成句数", s.playSentences.toFloat(), 1f, 60f, 1f,
+                                { app.field.edit { c -> c.copy(playSentences = it.roundToInt()) } },
+                                unit = "句", low = "1", high = "60",
+                                hint = "在同一次播放中，先合成这么多句；播放到总数的一半时，再合成下一批。"
                             )
-                            RowLine("先念第一行就出声") {
-                                Pill(s.headFirst) { app.field.edit { c -> c.copy(headFirst = it) } }
-                            }
                             Ruler(
-                                "先备多少字", s.prefetchChars.toFloat(), 600f, 12000f, 300f,
-                                { app.field.edit { c -> c.copy(prefetchChars = it.roundToInt()) } },
-                                unit = "字", low = "600", high = "12000",
-                                hint = "往后提前合成的字数。开播时一次发满，播到剩一半再补齐。"
+                                "两句之间歇多久", s.gapMs.toFloat(), 0f, 1000f, 20f,
+                                { app.field.edit { c -> c.copy(gapMs = it.roundToInt()) } },
+                                unit = "毫秒", low = "0", high = "1000",
+                                hint = "相邻两句之间的停顿，单位毫秒。"
                             )
                             Ruler(
                                 "同时开几路", s.concurrency.toFloat(), 1f, 10f, 1f,
                                 { app.field.edit { c -> c.copy(concurrency = it.roundToInt()) } },
                                 unit = "路", low = "1", high = "10",
-                                hint = "同时向服务商发出的请求数。开播时几路一起发；块已经很大时，一两路就够。"
+                                hint = "同一时间向同一个声源发起的请求数。"
                             )
                             Ruler(
                                 "传输间隔", (s.reqIntervalMs / 100f).coerceIn(0f, 30f), 0f, 30f, 1f,
                                 { app.field.edit { c -> c.copy(reqIntervalMs = (it * 100).roundToInt()) } },
                                 unit = "秒", low = "0", high = "3.0",
                                 format = { "%.1f".format(it / 10f) },
-                                hint = "向同一服务商发起两次请求的最小间隔，本机限流，与合成速度无关。数值减小，后续段落到达更快，触发限流的概率上升；数值增大，请求更稳，出音延迟增加。出现「服务商已限流」时上调此项。"
+                                hint = "向同一个声源发起两次请求的最小间隔，单位毫秒。"
                             )
                             Ruler(
                                 "遇到失误，重试", s.retry.toFloat(), 0f, 5f, 1f,
                                 { app.field.edit { c -> c.copy(retry = it.roundToInt()) } },
                                 unit = "次", low = "0", high = "5",
-                                hint = "单段合成失败后的重试次数。超时、429、返回空音频均计为失败。0 表示不重试，该段跳过，继续合成下一段。"
+                                hint = "单句合成失败后的重试次数，0 表示不重试。"
                             )
                             Ruler(
                                 "失误后等待时长", (s.retryDelayMs / 100f).coerceIn(2f, 50f), 2f, 50f, 2f,
                                 { app.field.edit { c -> c.copy(retryDelayMs = (it * 100).roundToInt()) } },
                                 unit = "秒", low = "0.2 秒", high = "5.0 秒",
                                 format = { "%.1f".format(it / 10f) },
-                                hint = "两次重试之间的固定间隔，单位秒。取值过小时，同一故障在短时间内被连续命中，重试成功率下降。"
+                                hint = "两次重试之间的间隔，单位毫秒。"
                             )
                             Spacer(Modifier.height(6.dp))
                             Btn(
@@ -651,9 +651,9 @@ private fun TuneScreen(
                                 {
                                     app.field.edit {
                                         it.copy(
-                                            prefetchChars = 3600, leadChars = 160, headFirst = false,
-                                            reqIntervalMs = 600, concurrency = 2,
-                                            retry = 3, retryDelayMs = 1200,
+                                            playSentences = 20, gapMs = 100,
+                                            reqIntervalMs = 200, concurrency = 4,
+                                            retry = 2, retryDelayMs = 1000,
                                             cue = true,
                                         )
                                     }
@@ -1306,7 +1306,7 @@ private fun VoiceBlock(
     // 这家清单里有什么，就照原样列什么。不筛、不分组。
     var fetched by remember(e.id) { mutableStateOf<List<String>>(emptyList()) }
 
-    /* 改完就验，结果写在这一行的副标题上。一样没变就直接摆上一次的结果，不发请求 —— 定音页是常来的地方，不该每次进来都等一会儿。 */
+    /* 改完就验，结果写在这一行的副标题上。一样没变就直接摆上一次的结果，不发请求，定音页是常来的地方，不该每次进来都等一会儿。 */
     var verdict by remember(e.id) { mutableStateOf<String?>(null) }
     var trying by remember(e.id) { mutableStateOf(false) }
     val vScope = rememberCoroutineScope()
@@ -1453,8 +1453,7 @@ private fun VoiceBlock(
         } else if (e.protocol == "deepseek") {
             /* 这家没有模型这一格：地址后面直接挂音色名，音色在音色页挑。 */
         } else {
-            /* 能复刻的那几家（硅基、MiniMax）也分两格。 */
-            /* 朗读模型：清单里那些「一定不念书」的不摆出来。 */
+            /* 能复刻的那几家（硅基、MiniMax）也分两格。朗读模型：清单里那些「一定不念书」的不摆出来。 */
             InlineField("朗读模型", model, { model = it; push() }, "")
             Chips(fetched.filter { !Why.notSpeech(it) || it == model }, model) { model = it; push() }
 
@@ -1472,7 +1471,7 @@ private fun VoiceBlock(
             }
         }
 
-        /* 音色不在这儿挑 —— 它在音色页。 */
+        /* 音色不在这儿挑，它在音色页。 */
     }
 }
 
@@ -1519,7 +1518,7 @@ private object ChatMemo {
     }
 }
 
-/** 接口那一行。比声源少两件事：不用选音色，也没有协议 —— 都是 OpenAI 兼容口。 */
+/** 接口那一行。比声源少两件事：不用选音色，也没有协议，都是 OpenAI 兼容口。 */
 @Composable
 private fun ChatBlock(
     e: com.pagefold.reader.voice.ChatCfg,
@@ -1549,7 +1548,7 @@ private fun ChatBlock(
         key = key,
         model = model,
     )) {
-        // 地址、钥匙、模型动过，上一次验收的结论就不算数了 —— 留着会骗人。
+        // 地址、钥匙、模型动过，上一次验收的结论就不算数了，留着会骗人。
         verdict = null
         onEdit(next)
     }
@@ -1766,7 +1765,7 @@ private fun Chips(
     }
 }
 
-/** 一行里先摆几个。再多就折起来 —— 见 [Chips]。 */
+/** 一行里先摆几个。再多就折起来，见 [Chips]。 */
 private const val CAP_CHIPS = 12
 
 /**
@@ -1936,7 +1935,7 @@ private fun AiVoicePick(s: Settings, app: App, say: (String) -> Unit) {
             Text("让 AI 使用的音色", fontSize = 15.sp, color = skin.ink, modifier = Modifier.weight(1f))
             Text("${picked.size} / ${all.size}", fontSize = 11.sp, color = skin.inkFaint)
         }
-        /* 这一行回答「我在这儿挑了音色，为什么书里还是派给别人」——它管的是整本书的派角。 */
+        /* 这一行回答「我在这儿挑了音色，为什么书里还是派给别人」，它管的是整本书的派角。 */
         Text(
             "整本书「让 AI 排」的时候，只从这几副里派。",
             fontSize = 11.sp, color = skin.inkFaint, lineHeight = 17.sp,
@@ -1978,11 +1977,11 @@ private fun AiVoicePick(s: Settings, app: App, say: (String) -> Unit) {
     }
 }
 
-/** 发给它的那段话。名单和返回格式不在这儿 —— 那两段是接口约定，改了整份结果就解析不出来。 */
+/** 发给它的那段话。名单和返回格式不在这儿，那两段是接口约定，改了整份结果就解析不出来。 */
 @Composable
 private fun AiAskField(s: Settings) {
     val skin = LocalSkin.current
-    /* 这段是发出去的原样，只给人看，不给改 —— 改一个字整份结果就可能解析不出来。 */
+    /* 这段是发出去的原样，只给人看，不给改，改一个字整份结果就可能解析不出来。 */
     val text = s.aiPrompt.ifBlank { Assign.ASK }
     var open by remember { mutableStateOf(false) }
 

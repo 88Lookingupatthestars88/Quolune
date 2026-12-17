@@ -37,12 +37,36 @@ class App : Application() {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
-    /** 书库建好没有。同意之前一直是 false，界面上不能碰 [shelf]。 */
-    val ready: Boolean get() = ::shelf.isInitialized
+    /**
+     * 建好了没有。八样全在才算好，[boot] 建到一半抛异常时，前面几样已经赋过值。
+     * 同意之前一直是 false，界面上不能碰 [shelf]。
+     */
+    val ready: Boolean
+        get() = ::field.isInitialized && ::shelf.isInitialized && ::box.isInitialized &&
+            ::folds.isInitialized && ::aliases.isInitialized && ::vtune.isInitialized &&
+            ::sys.isInitialized && ::synth.isInitialized
 
-    /** 同意之后才能建的东西。重复调用没有副作用。 */
-    fun boot() {
-        if (ready) return
+    private val bootLock = Any()
+
+    /**
+     * 把该建的建起来。[Main] 与 [ui.ConsentScreen] 从主线程调，
+     * 被别的应用绑起来念字的 [play.TtsEngine] 从合成线程调。
+     *
+     * @return 建好了没有。建不出来时调用方不许碰下面那几个对象。
+     */
+    fun ensure(): Boolean {
+        if (ready) return true
+        synchronized(bootLock) {
+            if (ready) return true
+            return runCatching {
+                boot()
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /** 同意之后才能建的东西。调用方走 [ensure]，别直接调它。 */
+    private fun boot() {
         shelf = Shelf(this)
         box = VoiceBox(this)
         folds = com.pagefold.reader.voice.Folds(this)

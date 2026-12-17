@@ -91,7 +91,7 @@ object Pack {
         return null
     }
 
-    /** 只在名字重了的时候才换 id —— 名字是用户认得出的那个东西。 */
+    /** 只在名字重了的时候才换 id，名字是用户认得出的那个东西。 */
     private fun stableId(name: String, engine: String): String =
         "u_" + engine + "_" + name.hashCode().toString(16)
 
@@ -152,7 +152,7 @@ object Pack {
 
     // ── 写 ───────────────────────────────────────────────────
 
-    /** 写一包。内置的那几副也写进去 —— 换台手机、重装应用，不必再一个个找回来。 */
+    /** 写一包。内置的那几副也写进去，换台手机、重装应用，不必再一个个找回来。 */
     fun write(list: List<Voice>): String {
         val arr = JsonArray()
         list.forEach { v ->

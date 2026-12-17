@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -81,9 +80,8 @@ fun PreviewScreen(
         pool.firstOrNull { it.name == s.defaultVoice } ?: pool.firstOrNull()
     }
     var pick by remember { mutableStateOf(want) }
-    var text by remember {
-        mutableStateOf("他说，这世上的事，从来不是讲道理就能讲通的。")
-    }
+    /* 跟音色页那一句是同一份。 */
+    var text by remember(s.probeLine) { mutableStateOf(s.probeLine) }
     var style by remember { mutableStateOf(s.style) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
@@ -118,7 +116,7 @@ fun PreviewScreen(
         Audition.stop()
     }
 
-    // 试听不随页面销毁 —— 切到别的页照样念完
+    // 试听不随页面销毁，切到别的页照样念完
 
     fun say() {
         val v = pick ?: return
@@ -127,6 +125,8 @@ fun PreviewScreen(
             stop()
             busy = true
             err = null
+            /* 这一句留到下次：音色页那边也用同一份。 */
+            app.field.edit { it.copy(probeLine = text) }
             val clip = withContext(Dispatchers.IO) {
                 runCatching {
                     app.synth.make(
@@ -216,29 +216,22 @@ fun PreviewScreen(
             }
         }
 
-        // 文本
-        item { BlockLabel("文本") }
+        // 试听一句
+        item { BlockLabel("试听一句") }
         item {
-            Box(
-                Modifier.padding(horizontal = Sz.gutter).fillMaxWidth()
-                    .clip(RoundedCornerShape(skin.rCard))
-                    .background(skin.surface)
-                    .border(1.dp, skin.hairSoft, RoundedCornerShape(skin.rCard))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                BasicTextField(
+            Box(Modifier.padding(horizontal = Sz.gutter)) {
+                com.pagefold.reader.kit.Field(
                     value = text,
-                    onValueChange = { text = it },
-                    textStyle = TextStyle(
-                        color = skin.ink, fontSize = 15.sp,
-                        lineHeight = 24.sp, fontFamily = skin.titleFont
-                    ),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp)
+                    onChange = { text = it.take(160) },
+                    placeholder = "写一句想听的",
+                    singleLine = false,
+                    maxLines = 5,
+                    minHeight = 84.dp,
                 )
             }
         }
 
-        // 情绪。不认这一格的引擎不摆 —— 摆了也只能是白按。
+        // 情绪。不认这一格的引擎不摆，摆了也只能是白按。
         if (wantsMood) run {
             item { BlockLabel("情绪") }
             item {

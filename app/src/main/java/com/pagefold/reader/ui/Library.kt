@@ -232,7 +232,7 @@ Dialog(skin.scrim) {
 T("书名", size = 13, weight = FontWeight.Medium)
 Spacer(Modifier.height(10.dp))
 // 书名常常很长（有的把「作者：某某」也带在里头）。
-// 单行框只会裁掉后半截，手划也划不到底 —— 这里给它两到四行，写完能整段看见。
+// 单行框只会裁掉后半截，手划也划不到底，这里给它两到四行，写完能整段看见。
 Field(
 draft, { draft = it }, "书名",
 singleLine = false,
@@ -523,7 +523,7 @@ private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
         }
     }
 
-    /* 封面是一张纸，不随四套主题变深变浅 —— 只分明暗两档。 */
+    /* 封面是一张纸，不随四套主题变深变浅，只分明暗两档。 */
     val paper = if (s.dark) Color(0xFF211E1A) else Color(0xFFF4EEE2)
     val ink = if (s.dark) Color(0xFFE6DECD) else Color(0xFF2A231B)
     val grey = if (s.dark) Color(0xFF8D8578) else Color(0xFF8B7D68)
@@ -856,7 +856,7 @@ private fun importBook(app: App, uri: Uri): Pair<Boolean, String?> {
             openedAt = 0L,
             tintSeed = abs(title.hashCode()),
             // 收下来的这一刻，把定音里那套版式抄一份给这本书。
-            // 之后定音再改，这本书不跟着动 —— 它有自己的那五格了。
+            // 之后定音再改，这本书不跟着动，它有自己的那五格了。
             tuneJson = com.pagefold.reader.field.Tune.snapshot(app.field.now),
         )
         app.shelf.add(meta)

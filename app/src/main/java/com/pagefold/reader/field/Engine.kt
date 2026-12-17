@@ -198,7 +198,7 @@ object Presets {
             "minimax" -> MINIMAX.models
             "bailian" -> QWEN.models
             "deepseek" -> DEEPSEEK.models
-            // 认不出的地址不给候选。宁可空着让人自己填，也不给一份猜的 —— 猜错只会 400。
+            // 认不出的地址不给候选。宁可空着让人自己填，也不给一份猜的，猜错只会 400。
             else -> emptyList()
         }
     }
@@ -262,7 +262,7 @@ object Engines {
 
     /** 出厂那一排声源。全部默认关着，都要自己的钥匙。 */
     val DEFAULT: List<EngineCfg> = listOf(
-        /* MiMo 的音色不写在这格 —— 它要带「怎么说」的说明词，走 Voice.kt 里那张表。 */
+        /* MiMo 的音色不写在这格，它要带「怎么说」的说明词，走 Voice.kt 里那张表。 */
         EngineCfg("mimo", "MiMo", VoiceSource.MIMO.name, base = "https://api.xiaomimimo.com", model = "mimo-v2.5-tts", proto = "mimo"),
         EngineCfg("openai", "OpenAI", VoiceSource.OPENAI.name, base = "https://api.openai.com", model = "gpt-4o-mini-tts", proto = "speech",
             voices = Presets.OPENAI.voices.joinToString(",")),
@@ -293,7 +293,7 @@ object Engines {
         }.distinctBy { it.id }.toMutableList()
         DEFAULT.forEach { d -> if (out.none { it.id == d.id }) out.add(d) }
         // 模型不许空：空着的按地址补一个，同时把协议补齐。
-        // 每条各包一层 —— 一条坏数据不该让整个声源表读不出来。
+        // 每条各包一层，一条坏数据不该让整个声源表读不出来。
         return out.mapNotNull { e ->
             runCatching {
                 val p = e.protocol
@@ -335,7 +335,7 @@ object Engines {
     /**
      * 音色页有没有东西可列。
      *
-     * 只看模型那一格 —— 地址和钥匙空着是「还没配好」，音色照样列得出来，缺什么定音页会写。
+     * 只看模型那一格，地址和钥匙空着是「还没配好」，音色照样列得出来，缺什么定音页会写。
      */
     fun voicable(e: EngineCfg): Boolean =
         e.protocol == "system" || !needsModel(e.protocol) || (e.model ?: "").trim().isNotBlank()

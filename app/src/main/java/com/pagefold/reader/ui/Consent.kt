@@ -72,7 +72,7 @@ internal fun ConsentScreen(app: App) {
     val done: () -> Unit = {
         app.field.edit { it.copy(consentRev = CONSENT_REV) }
         app.field.flush()
-        app.boot()
+        app.ensure()
     }
 
     BackHandler { if (stack.isEmpty()) leave() else stack.removeAt(stack.lastIndex) }

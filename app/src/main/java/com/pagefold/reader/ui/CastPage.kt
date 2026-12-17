@@ -184,7 +184,7 @@ fun CastScreen(
 
     fun say(t: String) { msg = t }
 
-    /** 关掉音色那张纸。从完整名单点进来的，关掉之后还回名单 —— 在那儿就是挨个往下调，每调一个人都退回派角、再重新点「全看」进来找位置。 */
+    /** 关掉音色那张纸。从完整名单点进来的，关掉之后还回名单，在那儿就是挨个往下调，每调一个人都退回派角、再重新点「全看」进来找位置。 */
     fun closeVoice() {
         memberView = null
         voiceEdit = null
@@ -232,11 +232,11 @@ fun CastScreen(
             .unsureCount(app, book.id, cast.pins)
     }
 
-    /* 书一进来就数，不等用户按。数完的那一刻把表重读一遍 —— 只在「正在数 → 数完」这一下读。 */
+    /* 书一进来就数，不等用户按。数完的那一刻把表重读一遍，只在「正在数 → 数完」这一下读。 */
     var seen by remember(book?.id) { mutableStateOf(Counts.of(book?.id.orEmpty())) }
     /*
      * 数人那条线只在「数完了」这一下重读名单。
-     * 挂在快照流上，不订阅组合 —— 订阅的话每章进度一变，整页连同几百行名单都要重画。
+     * 挂在快照流上，不订阅组合，订阅的话每章进度一变，整页连同几百行名单都要重画。
      */
     LaunchedEffect(book?.id) {
         val b = book ?: return@LaunchedEffect
@@ -738,12 +738,12 @@ fun CastScreen(
                         val roles = if (cast.roles.any { it.name == name }) {
                             cast.roles.map { if (it.name == name) it.copy(alt = alt) else it }
                         } else cast.roles + CastRole(name, alt = alt)
-                        /* 手工加回来的人要从 off 里摘掉 —— 删人时写进去的那一条还在的话，重扫一遍他又被滤掉，界面上就是「加了但没反应」。 */
+                        /* 手工加回来的人要从 off 里摘掉，删人时写进去的那一条还在的话，重扫一遍他又被滤掉，界面上就是「加了但没反应」。 */
                         val off = cast.off.filter { it != name }
                         save(cast.copy(pool = pool, roles = roles, off = off), "加上了「$name」")
                         hand = ""
                         adding = 0
-                        /* 手写进来的人，句数是 0 —— 那不叫「他没说过话」，那叫「还没数过」。 */
+                        /* 手写进来的人，句数是 0，那不叫「他没说过话」，那叫「还没数过」。 */
                         val bid = book?.id.orEmpty()
                         if (bid.isNotBlank()) app.revive(bid, name) { n ->
                             if (n > 0) {
@@ -847,7 +847,7 @@ fun CastScreen(
                 chapters = chapters,
                 onJump = onJump,
                 onVoice = { v ->
-                    /* 名单里点进来的那个人，角色表里可能还没有他 —— 那就补一条，别把点的那一下吞掉。 */
+                    /* 名单里点进来的那个人，角色表里可能还没有他，那就补一条，别把点的那一下吞掉。 */
                     save(cast.with(CastRole(name, v, cast.styleOf(name), waysOf(cast, name).drop(1))), null)
                 },
                 onStyle = { st ->
@@ -1537,12 +1537,12 @@ private fun PersonSheet(
     }
 }
 
-/** 调门的常用写法。填什么都行，这只是省得每次手打。 */
 /* 引号的右半边和换行。直接写字符在 Kotlin 里容易被当成引号本身，收成常量。 */
 internal const val QUOT_END_1 = '\u300D'
 internal const val QUOT_END_2 = '\u201D'
 internal const val NL = '\n'
 
+/** 调门的常用写法。填什么都行，这只是省得每次手打。 */
 internal val STYLE_WORDS = listOf(
     "平静", "温和", "严肃", "激昂", "低沉", "讲述",
     "慵懒", "轻快", "清冷", "急促", "耳语", "带笑",
@@ -2169,7 +2169,7 @@ private fun AiSheet(chapters: List<com.pagefold.reader.book.Chapter> = emptyList
     if (skipOpen) SkipSheet { skipOpen = false }
     pick?.let { who -> PickLineSheet(who) { pick = null } }
 
-    /* 两张确认纸。「就用这些」会盖掉这本书现在的角色和音色，退出去则是把这一份整份丢掉 ——两件事都不可撤回，都得先问一句。 */
+    /* 两张确认纸。「就用这些」会盖掉这本书现在的角色和音色，退出去则是把这一份整份丢掉，两件事都不可撤回，都得先问一句。 */
     if (askApply) {
         if (AiJob.mode == AiJob.Mode.DROP) {
             ConfirmSheet(
@@ -2397,7 +2397,7 @@ internal fun ConfirmSheet(
     }
 }
 
-/** 改一组现造的音色。现造的那一副此刻还只是一个描述 —— 名字要等真造出来才有。 */
+/** 改一组现造的音色。现造的那一副此刻还只是一个描述，名字要等真造出来才有。 */
 @Composable
 private fun GroupVoiceSheet(name: String, onClose: () -> Unit) {
     val s = LocalSkin.current
@@ -2472,7 +2472,7 @@ private fun StepPick(s: com.pagefold.reader.kit.Skin) {
     Btn("下一步", { AiJob.step = AiJob.Step.DETAIL }, BtnKind.PRIMARY, Modifier.fillMaxWidth())
 }
 
-/** 第二步：详细还是简单。两档各占一行，标题下面写的就是它到底发什么 ——「详细」不是形容词，是「多带一句」。 */
+/** 第二步：详细还是简单。两档各占一行，标题下面写的就是它到底发什么，「详细」不是形容词，是「多带一句」。 */
 @Composable
 private fun StepDetail(s: com.pagefold.reader.kit.Skin) {
     val un = AiJob.mode == AiJob.Mode.UNSURE
@@ -2498,7 +2498,7 @@ private fun StepDetail(s: com.pagefold.reader.kit.Skin) {
     Spacer(Modifier.height(16.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Btn("返回", { AiJob.back() }, BtnKind.GHOST, Modifier.weight(1f))
-        /* 没认出来那一档不用挑人 —— 要挑的是句子，名单整份当候选发过去。 */
+        /* 没认出来那一档不用挑人，要挑的是句子，名单整份当候选发过去。 */
         Btn(
             "下一步",
             {
@@ -3407,7 +3407,7 @@ private fun ColumnScope.StepPlan(
                     }
                 }
                 Spacer(Modifier.width(10.dp))
-                /* 右：音色。现造的可以点进去改 —— 它只是一个描述，还没造出来；现成的那几副是音色库里的东西，这一页不该改它（要换就在上面那一列点别组）。 */
+                /* 右：音色。现造的可以点进去改，它只是一个描述，还没造出来；现成的那几副是音色库里的东西，这一页不该改它（要换就在上面那一列点别组）。 */
                 if (g.desc.isNotBlank()) {
                     Row(
                         Modifier

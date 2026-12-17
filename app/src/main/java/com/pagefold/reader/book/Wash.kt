@@ -32,7 +32,7 @@ object Wash {
             sb.append(c)
         }
         val out = sb.toString()
-        // 整段一个可念的字都没有 —— 这一句不该发请求。
+        // 整段一个可念的字都没有，这一句不该发请求。
         return if (out.any { it.isLetterOrDigit() }) out else ""
     }
 }

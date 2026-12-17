@@ -34,7 +34,7 @@ data class BookMeta(
     val addedAt: Long,
     val openedAt: Long = 0L,
     val chapterIndex: Int = 0,
-    /** 这一章在书里叫「第几章」。目录开头常有一个「序」，它没有章号 —— 拿位置 + 1 当章号会多算一章。0 = 还没写过，退回位置 + 1。 */
+    /** 这一章在书里叫「第几章」。目录开头常有一个「序」，它没有章号，拿位置 + 1 当章号会多算一章。0 = 还没写过，退回位置 + 1。 */
     val chapterNo: Int = 0,
     /** 这一章在书里叫什么（「序」「第七十章 一封信」）。空 = 只知道第几章。 */
     val chapterName: String = "",

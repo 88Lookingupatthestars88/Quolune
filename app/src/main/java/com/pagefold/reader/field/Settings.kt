@@ -22,7 +22,7 @@ const val AI_NO_VOICE = "-"
 /** 朗读引擎。 */
 enum class EngineKind { MIMO, SYSTEM }
 
-/** 全部可调项。整体序列化成一个 JSON 存在 SharedPreferences，加字段不用迁移，旧版本读到没有的字段自动用默认值。 */
+/** 全部可调项。整体序列化成一个 JSON 存在 SharedPreferences，加字段不用迁移，缺的字段自动用默认值。 */
 data class Settings(
     // 外观
     val theme: String = "paper",
@@ -61,6 +61,8 @@ data class Settings(
     val dialogStyle: String = "",       // 对白自己的风格。空 = 跟 style
     val speed: Int = 100,               // 语速 50-200
     val pitch: Int = 100,               // 音高 50-200
+    /** 试听念的那一句。音色页与试听页共用同一份。 */
+    val probeLine: String = "他说，这世上的事，从来不是讲道理就能讲通的。",
 
     // 多角色朗读
     val castOn: Boolean = true,
@@ -74,18 +76,15 @@ data class Settings(
     // 朗读节奏
     /** 一条 Line 的上限，超过就在句末切一刀。不进界面，改它要重跑认人。 */
     val chunkChars: Int = 400,
-    val prefetchChars: Int = 3600,      // 往后先合成多少字
-    /** 每章第一块的上限。起播只等这一块合完。 */
-    val leadChars: Int = 160,
-    /** 起播只合第一行，不等整块。 */
-    val headFirst: Boolean = false,
+    /** 同一次播放里先合成多少句。 */
+    val playSentences: Int = 20,
     /** 念过的段落留多少天。0 = 一直留。 */
     val audioKeep: Int = 30,
-    val gapMs: Int = 500,               // 段间间隔
+    val gapMs: Int = 100,               // 句间间隔
     val reqIntervalMs: Int = 200,       // 两次请求之间歇多久
     val concurrency: Int = 4,           // 同时发几条
-    val retry: Int = 3,
-    val retryDelayMs: Int = 1200,
+    val retry: Int = 2,
+    val retryDelayMs: Int = 1000,
 
     /** 按段落判角色（旁白/对白/心里话…），判完再定语速音高。 */
     val cue: Boolean = true,
@@ -146,7 +145,7 @@ data class Settings(
             return v
         }
 
-    /** 接口表。跟 [engines] 一样要缓存 —— 这个 getter 也会被界面每帧叫到。 */
+    /** 接口表。跟 [engines] 一样要缓存，这个 getter 也会被界面每帧叫到。 */
     val chats: List<com.pagefold.reader.voice.ChatCfg>
         get() {
             val key = chatJson

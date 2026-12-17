@@ -54,7 +54,7 @@ fun Dock(tab: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
             .navigationBarsPadding()
             .background(s.surface)
     ) {
-        // 顶边一道发丝线。用它分界，不用色块、不用阴影 —— 阴影在这套皮肤里很脏。
+        // 顶边一道发丝线。用它分界，不用色块、不用阴影，阴影在这套皮肤里很脏。
         Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairSoft))
 
         Row(
@@ -125,7 +125,7 @@ private fun DrawScope.glyph(kind: Int, c: Color) {
             }
         }
 
-        // 试听：一只圈里的箭头。圈是开口的，不画满一圈 —— 满圈像播放器按钮。
+        // 试听：一只圈里的箭头。圈是开口的，不画满一圈，满圈像播放器按钮。
         2 -> {
             drawCircle(
                 c, radius = h * 0.42f,

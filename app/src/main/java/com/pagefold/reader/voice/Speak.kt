@@ -17,6 +17,7 @@ object Speak {
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -27,7 +28,7 @@ object Speak {
 *
 * @param base   接口地址，末尾带不带 /v1 都行
 * @param voice  音色名（`alloy`、`FunAudioLLM/CosyVoice2-0.5B:alex` 这种）
-* @param speed  0.25–4.0，我们那边是百分数，调用方自己除
+* @param speed  0.25–4.0，应用内是百分数，调用方自己除
 */
     suspend fun mp3(
         base: String,
@@ -139,7 +140,7 @@ object Speak {
     internal fun short(msg: String?): String {
         val m = (msg ?: "").trim()
         if (m.isEmpty()) return "没验成"
-        // 我们这边自己拦下来的，原话就已经是一句人话。
+        // 程序自己拦下来的，原话就已经是一句人话。
         if (m.startsWith("「") || m.startsWith("不能合成") || m.startsWith("还没填") ||
             m.startsWith("钥匙")
         ) return m.take(30)

@@ -17,6 +17,7 @@ object Deepseek {
     /* 合成是边念边回，一条三十秒的音频要等一会儿才收完。 */
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -61,7 +62,7 @@ object Deepseek {
             if (!resp.isSuccessful) {
                 val say = String(bytes, Charsets.UTF_8).take(200)
                 val msg = "DeepSeek ${resp.code}: $say"
-                // 429 是同时开着的请求太多，503 / 504 是它在忙 —— 这三种过一会儿再来。
+                // 429 是同时开着的请求太多，503 / 504 是它在忙，这三种过一会儿再来。
                 if (resp.code == 429 || resp.code in 500..599) throw IOException(msg)
                 throw IllegalStateException(msg)
             }

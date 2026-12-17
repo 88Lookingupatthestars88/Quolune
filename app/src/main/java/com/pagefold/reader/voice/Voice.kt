@@ -42,7 +42,7 @@ class VoiceBox(ctx: Context) {
     /** 内存里缓存的那一份。播放时每一句都要重算音色池，每次都读文件、跑 Gson 就是每句两次磁盘读。 */
     @Volatile private var mem: List<Voice>? = null
 
-    /** 用户自己那几副。同样要兜 null：老 voices.json 里可能没有 desc / gender / age / tags / bu。 */
+    /** 用户自己那几副。同样要兜 null：voices.json 里可能没有 desc / gender / age / tags / bu。 */
     fun custom(): List<Voice> {
         mem?.let { return it }
         val list = runCatching {
@@ -88,7 +88,7 @@ class VoiceBox(ctx: Context) {
         return list
     }
 
-    /** 导入一包。认的写法见 [Pack] —— 咱自己做的包、别家软件导出的包、纯数组、包了一层 { voices: [...] }，都能读进来。 */
+    /** 导入一包。认的写法见 [Pack]：本应用做的包、别家软件导出的包、纯数组、包了一层 { voices: [...] }，都能读进来。 */
     fun import(raw: String): Pair<Int, String> {
         val (incoming, note) = Pack.read(raw)
         if (incoming.isEmpty()) return 0 to note
@@ -118,7 +118,7 @@ class VoiceBox(ctx: Context) {
     /** 只导自建。 */
     fun export(): String = Pack.write(custom())
 
-    /** 连内置一起导 —— 换手机、重装，不必再一个个找回来。 */
+    /** 连内置一起导，换手机、重装，不必再一个个找回来。 */
     fun exportAll(): String = Pack.write(Catalog.MIMO + custom())
 
 }

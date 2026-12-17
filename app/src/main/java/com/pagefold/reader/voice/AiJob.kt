@@ -214,7 +214,7 @@ object AiJob {
             it.on && Chats.why(it) == null && (it.model ?: "").isNotBlank()
         }
         if (ready.isEmpty()) return "先去定音里填一路接口"
-        /* 组名只是标签，不进这一趟的名单 —— 拿它去问「是不是人名」，问出来的结果会砸到整组。 */
+        /* 组名只是标签，不进这一趟的名单，拿它去问「是不是人名」，问出来的结果会砸到整组。 */
         val tags = cast.labels()
         val list = cast.pool.filter { it.name.isNotBlank() && it.name !in tags }
         /* 名单空着也可能还有人在：单句改派指过的人不在名单里。 */
@@ -241,7 +241,7 @@ object AiJob {
             }
         }
         pool = withPins.sortedByDescending { it.lines }
-        /* 老存档没有这一格，Gson 会塞 0 —— 0 在这件事上没有意义，退回出厂那个 50。 */
+        /* 老存档没有这一格，Gson 会塞 0，0 在这件事上没有意义，退回出厂那个 50。 */
         gate = (if (now.aiGate > 0) now.aiGate else 50).coerceIn(1, 9999)
         touched = emptyMap()
         picks1 = emptyMap()
@@ -299,7 +299,7 @@ object AiJob {
         return null
     }
 
-    /** 改门槛。手点过的名字不跟门槛走 —— 他点过「发」，门槛调到 50 也不该把它摘掉。 */
+    /** 改门槛。手点过的名字不跟门槛走，他点过「发」，门槛调到 50 也不该把它摘掉。 */
     fun gateTo(g: Int) {
         gate = g.coerceIn(1, 9999)
         /* 存进全局那一格，纸关掉也不丢。 */
@@ -429,7 +429,7 @@ object AiJob {
         picks1 = picks1 + (name to text.replace("\n", " ").trim().take(60))
     }
 
-    /** 现在要发出去的那段话。摆原文，不摆摘要 —— 「点进去看」要看到的就是模型真会收到的东西。 */
+    /** 现在要发出去的那段话。摆原文，不摆摘要，「点进去看」要看到的就是模型真会收到的东西。 */
     fun preview(): String {
         val who = pool.filter { it.name in sent }
         if (who.isEmpty()) return "一个人都没选。"
@@ -464,8 +464,7 @@ object AiJob {
         return out
     }
 
-    /** 这一趟还没结束 —— 纸关着但活儿还在，或者结果还没看。 */
-    /** 顶上那颗按钮的返回：纸是开着的吗。 */
+    /** 这一趟还没结束：纸开着，或者纸关着但活儿还在、结果还没看。 */
     val alive: Boolean
         get() = open || job != null
 
@@ -554,9 +553,9 @@ object AiJob {
             Step.PICK -> open = false
             Step.DETAIL -> if (picks.size > 1) step = Step.PICK else open = false
             Step.NAMES -> step = Step.DETAIL
-            /* 没认出那一档没有「发哪些人」这一步，退回去就是选档那一屏。 */
-            /* 第三档「返回」回到挑句那一屏 —— 发到一半想改范围，退回去改。 */
+            /* 第三档「返回」回到挑句那一屏，发到一半想改范围，退回去改。 */
             Step.RUN -> step = Step.NAMES
+            /* 没认出那一档没有「发哪些人」这一步，退回去就是选档那一屏。 */
             Step.PLAN -> step = if (mode == Mode.UNSURE) Step.DETAIL else Step.RUN
         }
     }
@@ -1094,7 +1093,7 @@ object AiJob {
                 done = i + 1
                 says = got.toList()
                 stage = "第 $done 批好了"
-                /* 这一轮多少句、分几批、认出几句，三样一起写 —— 数字对不上当场就能看出来。 */
+                /* 这一轮多少句、分几批、认出几句，三样一起写，数字对不上当场就能看出来。 */
                 brief = "这一轮 ${rows.size} 句 · 第 $done/$total 批 · 已认出 ${got.size} 句"
                 if (m.at.isEmpty()) stage = "第 $done 批一句没判出来，往下走"
             }

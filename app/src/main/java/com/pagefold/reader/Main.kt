@@ -208,7 +208,7 @@ private fun Root(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
         return
     }
     /* 同意过就直接进；升级上来的老用户还没建过书库，这里补一次。 */
-    if (!app.ready) app.boot()
+    app.ensure()
     Home(s, app, ask, onAsk)
 }
 
@@ -270,7 +270,7 @@ private fun Home(s: Settings, app: App, ask: Ask?, onAsk: () -> Unit) {
             )
         } else {
             /*
-             * 底栏常驻，画在下面一层。屏幕这一层铺到「底栏顶边」，键盘弹起时铺到键盘上沿 ——
+             * 底栏常驻，画在下面一层。屏幕这一层铺到「底栏顶边」，键盘弹起时铺到键盘上沿：
              * 底栏那截落在键盘后面，看不见，也不再跟着键盘一起收起。
              */
             val dens = LocalDensity.current

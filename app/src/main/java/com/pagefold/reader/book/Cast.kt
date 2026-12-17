@@ -14,6 +14,8 @@ data class Line(
     val srcEnd: Int = -1,
     /** 这一句该用的调门。空 = 按旁白/对白各自的默认来。 */
     val style: String = "",
+    /** 这一行是章节标题，单独成块、单独合成。 */
+    val head: Boolean = false,
 )
 
 /**
@@ -427,7 +429,7 @@ object RuleCodec {
                         rules += CastRule(
                             character = who,
                             pattern = pat,
-                            /* 两个键名都认：我们自己写的是 afterDialog，别处生成的配置写的是 afterDialogue。 */
+                            /* 两个键名都认：本应用写的是 afterDialog，别处生成的配置写的是 afterDialogue。 */
                             afterDialog = runCatching {
                                 o.get("afterDialog")?.asBoolean ?: o.get("afterDialogue")?.asBoolean
                             }.getOrNull() ?: false,
@@ -505,7 +507,7 @@ object RuleCodec {
                 } else withRoles
             }.settle()
         }
-        // 我们自己 v2/v3 的老格式：roles 里带着 pattern/scope
+        // v2/v3 格式：roles 里带着 pattern/scope
         val out = CastBook(
             narrator = str(root, "narrator"),
             dialog = str(root, "dialog"),
@@ -531,7 +533,7 @@ object RuleCodec {
                 }
             }
         }
-        // 老格式里另一处：顶层的 rules 数组
+        // 另一处：顶层的 rules 数组
         runCatching {
             root.getAsJsonArray("rules")?.forEach { el ->
                 val o = el.asJsonObject
@@ -620,7 +622,7 @@ object RuleCodec {
             roles.removeAll { it.name == head }
             roles.add(CastRole(head, rest))
         }
-        /* 名单里要写全所有名字 —— 组名、组员都写。组员勾上，组名不是人就不勾。 */
+        /* 名单里要写全所有名字，组名、组员都写。组员勾上，组名不是人就不勾。 */
         val pool = ArrayList<CastName>(roles.size * 2)
         roles.forEach { r ->
             if (r.isGroup) {
@@ -778,8 +780,26 @@ object Cast {
             if (para.isBlank()) { if (pEnd >= text.length) break else continue }
             paraPrev = null
             if (actorAge < 99) actorAge++
-            /* 章节标题那一行不是正文。 */
+            /* 章节标题那一行单独念，不跟正文粘在一起。 */
             val isHead = ChapterHead.isLine(para.trim())
+            if (isHead) {
+                val whole = trimRange(para, 0, para.length)
+                if (whole != null) {
+                    val raw = para.substring(whole.first, whole.second)
+                    val t = Wash.of(raw).ifBlank { raw }
+                    if (t.isNotBlank()) {
+                        out.add(
+                            Line(
+                                t, false, "", p.narratorVoice,
+                                base + whole.first, base + whole.second,
+                                p.narratorStyle, head = true,
+                            )
+                        )
+                    }
+                }
+                lastParaAllDialog = false
+                if (pEnd >= text.length) break else continue
+            }
 
             val segs = splitQuotes(para)
             val hasDialog = segs.any { it.isDialog }
@@ -797,8 +817,7 @@ object Cast {
                 if (first != null && !startsWithPrep(said)) {
                     lastActor = first.second
                     actorAge = if (first.first <= 6) 0 else 2
-                    /* 这一段点到的名字全记下来，不只第一个。 */
-                    /* 露过面的都记，宾语位置上那个也算 —— 下一句轮到他说话。 */
+                    /* 这一段点到的名字全记下来：露过面的都记，宾语位置上那个也算，下一句轮到他说话。 */
                     b.seen(said).take(4).forEach { touchName(it.second) }
                     when (b.gender[first.second]) {
                         "f" -> lastF = first.second
@@ -869,7 +888,7 @@ object Cast {
                 /* 手写规则没命中，走判定。硬的在前：名字紧贴引号 → 自称 → 段内两人 → 轮替 → 段主语。 */
                 if (name == null) name = p.ban?.let { Speaker.at(beforeCtx, afterCtx, lead, it, body) }
                 if (name == null) name = p.ban?.bySelf(body)
-                /* 引号前后挂着引导语，却认不出是谁 —— 那个人不在名单里。 */
+                /* 引号前后挂着引导语，却认不出是谁，那个人不在名单里。 */
                 if (name == null && beforeIsNarr && guessing(beforeCtx, lead, p.ban)) name = BLANK
                 if (name == null && paraNames.size > 1) {
                     name = paraNames.firstOrNull { it != lastSpeaker } ?: paraNames.last()
@@ -888,7 +907,7 @@ object Cast {
                         lastActor != null && actorAge <= ACTOR_FAR -> lastActor
                         paraPrev != null -> paraPrev
                         p.ban?.bySelf(body) != null -> p.ban?.bySelf(body)
-                        /* 短句：上一句是谁，这一句就是他。隔多远都认 —— 一声「是」不会换人。 */
+                        /* 短句：上一句是谁，这一句就是他。隔多远都认，一声「是」不会换人。 */
                         answerBody(body) && lastSpeaker != null -> lastSpeaker
                         /* 短句再退一步：最近一次点名的人。 */
                         answerBody(body) -> lastActor
@@ -898,7 +917,7 @@ object Cast {
                         recent.size == 2 -> otherThan(lastSpeaker)
                         /* 整段只有引号：两人你来我往的写法，按交替换人。 */
                         segs.all { it.isDialog } -> otherThan(lastSpeaker)
-                        /* 再多就留空 —— 三四个人里随便挑，等于瞎猜。 */
+                        /* 再多就留空，三四个人里随便挑，等于瞎猜。 */
                         else -> null
                     }
                 }
@@ -949,7 +968,7 @@ object Cast {
         if (!t.endsWith("：") && !t.endsWith(":")) return false
         /* 主语是代词（「她又恢复了神色：」）：按性别能接回上一位，不算点名。 */
         if (t.any { it in "她他我" }) return false
-        /* 这一段里有两个以上的人名，认不出是谁就不能往下猜 —— 猜出来的必是另一个。 */
+        /* 这一段里有两个以上的人名，认不出是谁就不能往下猜，猜出来的必是另一个。 */
         return b.bare(lead).map { it.second }.distinct().size >= 2
     }
 

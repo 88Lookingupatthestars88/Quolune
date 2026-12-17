@@ -1,11 +1,9 @@
 package com.pagefold.reader.play
 
 import com.pagefold.reader.App
-import com.pagefold.reader.book.Block
-import com.pagefold.reader.book.Cue
-import com.pagefold.reader.book.Line
 import com.pagefold.reader.book.Reading
-import com.pagefold.reader.book.blocksOf
+import com.pagefold.reader.book.Sentence
+import com.pagefold.reader.book.Sentences
 import com.pagefold.reader.field.Settings
 import com.pagefold.reader.field.Tune
 import com.pagefold.reader.voice.Catalog
@@ -26,12 +24,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
-/** 相邻两块语气抹平的系数。太小跟不上换人，太大等于不平。 */
+/** 相邻两句语气抹平的系数。太小跟不上换人，太大等于不平。 */
 private const val SMOOTH = 0.6f
 
 /**
- * 向同一服务商发请求的最小间隔。播放和预缓存共用一道闸：
- * 两边各算各的，实际速率就翻倍，碰上服务商的限流一片 429。
+ * 向同一家声源发请求的最小间隔。播放和预缓存共用一道闸：
+ * 两边各算各的，实际速率就翻倍，碰上声源的限流一片 429。
  */
 internal object Gate {
     private val lock = Mutex()
@@ -48,7 +46,7 @@ internal object Gate {
     }
 
     /**
-     * 预缓存要的那一格。上次那一格之后还要空出整整一格才算轮到它 ——
+     * 预缓存要的那一格。上次那一格之后还要空出整整一格才算轮到它：
      * 播放一起来就一直占着，预缓存自然往后让。
      */
     suspend fun spare(ms: Long) {
@@ -68,31 +66,38 @@ internal object Gate {
 }
 
 /**
- * 一章里每一块怎么念。语气进合成缓存键，播放器和预缓存要算出同一份。
+ * 一章里每一句怎么念。语气进合成缓存键，播放器和预缓存要算出同一份。
  *
- * @param blocks [blocksOf] 切出来的块
+ * @param texts   每句要念的字
+ * @param dialogs 每句是不是对白
+ * @param styles  每句自己的调门，空 = 按对白或旁白取默认
  */
-internal class CuePlan(private val blocks: List<Block>) {
-    private val reads = arrayOfNulls<Reading>(blocks.size)
+internal class CuePlan(
+    private val texts: List<String>,
+    private val dialogs: List<Boolean>,
+    private val styles: List<String>,
+) {
+    private val reads = arrayOfNulls<Reading>(texts.size)
     private var emaAt = -1
     private var emaRate = 0f
     private var emaPitch = 0f
     private var emaVol = 0f
 
-    /** 第 [k] 块算过没有。拼接一条时只想看已经定下的那几块，不往前多算。 */
+    /** 第 [k] 句算过没有。拼接一条时只想看已经定下的那几句，不往前多算。 */
     fun peek(k: Int): Reading? = reads.getOrNull(k)
 
-    /** 第 [k] 块怎么念。按块的先后算一次记住，前后两块要拿来比。 */
+    /** 第 [k] 句怎么念。按句子先后算一次记住，前后两句要拿来比。 */
     fun at(k: Int, live: Settings): Reading {
         reads[k]?.let { return it }
-        val b = blocks[k]
-        val prev = if (k > 0) blocks[k - 1].text else null
-        val after = if (k + 1 < blocks.size) blocks[k + 1].text else null
-        val style = b.style.ifBlank {
-            if (b.dialog) live.dialogStyle.trim() else live.narratorStyle.trim()
+        val text = texts[k]
+        val prev = if (k > 0) texts[k - 1] else null
+        val after = if (k + 1 < texts.size) texts[k + 1] else null
+        val dialog = dialogs.getOrElse(k) { false }
+        val style = styles.getOrElse(k) { "" }.ifBlank {
+            if (dialog) live.dialogStyle.trim() else live.narratorStyle.trim()
         }
         val raw = runCatching {
-            Cue.of(b.text, prev, after, live.style, !live.cue, style, b.dialog)
+            com.pagefold.reader.book.Cue.of(text, prev, after, live.style, !live.cue, style, dialog)
         }.getOrElse { Reading(Reading.Kind.NARRATE, 0, 0, 0, 300, style) }
 
         if (emaAt >= 0 && k == emaAt + 1) {
@@ -117,9 +122,6 @@ internal class CuePlan(private val blocks: List<Block>) {
 
 /**
  * 这一段由哪副音色念。播放器与预缓存共用。
- *
- * [name] 取自块上的 voice。块把「他冷笑道：」这类引子并进了后面那句话，
- * 音色随那句话，不随引子那一行。
  *
  * @param name   音色名，可为空
  * @param dialog 名字为空时用它决定取对白还是旁白那副
@@ -191,22 +193,26 @@ object Prep {
                     if (!isActive) break
                     val lines = withContext(Dispatchers.IO) { feed.linesOf(c) }
                     if (lines.isEmpty()) continue
-                    val blocks = blocksOf(lines, live.leadChars, live.headFirst)
-                    if (blocks.isEmpty()) continue
-                    val plan = CuePlan(blocks)
-                    /* 语气必须按块的先后算一遍：平滑要看上一块，乱序算出来的和播放时不是同一份。 */
-                    val reads = List(blocks.size) { plan.at(it, live) }
-                    val says = List(blocks.size) {
+                    val sents = withContext(Dispatchers.Default) { Sentences.of(lines) }
+                    if (sents.isEmpty()) continue
+                    val plan = CuePlan(
+                        sents.map { it.text },
+                        sents.map { it.dialog },
+                        sents.map { it.style },
+                    )
+                    /* 语气必须按句子先后算一遍：平滑要看上一句，乱序算出来的和播放时不是同一份。 */
+                    val reads = List(sents.size) { plan.at(it, live) }
+                    val says = List(sents.size) { i ->
                         runCatching {
-                            voiceFor(blocks[it].voice, lines[blocks[it].from].isDialog, live, voices, app)
+                            voiceFor(sents[i].voice, sents[i].dialog, live, voices, app)
                         }.getOrNull()
                     }
 
                     /* 盘上已有的先认出来，链接进这一章的目录；剩下的才排进队列。 */
                     val todo = Channel<Int>(Channel.UNLIMITED)
                     var hit = 0
-                    for (i in blocks.indices) {
-                        val b = blocks[i]
+                    for (i in sents.indices) {
+                        val b = sents[i]
                         val v = says[i]
                         val got = if (v == null) null else runCatching {
                             app.synth.cached(app.synth.key(live, v, b.text, reads[i]))
@@ -220,12 +226,12 @@ object Prep {
                     }
                     todo.close()
                     reused.addAndGet(hit)
-                    _flow.value = Now(true, book, c, hit, blocks.size, from, to, "")
+                    _flow.value = Now(true, book, c, hit, sents.size, from, to, "")
                     val done = AtomicInteger()
                     val work = (0 until conc).map {
                         launch(Dispatchers.IO) {
                             for (i in todo) {
-                                val b = blocks[i]
+                                val b = sents[i]
                                 val read = reads[i]
                                 var got = false
                                 for (round in 0..retries) {
@@ -233,9 +239,18 @@ object Prep {
                                     Gate.spare(gapMs)
                                     if (!isActive) break
                                     /* 预缓存只要播放时会用的那个键，所以不压温度。 */
-                                    val r = runCatching { app.synth.make(live, v, b.text, read) }
+                                    val r = runCatching {
+                                        app.synth.make(
+                                            live, v, b.text, read,
+                                            mark = com.pagefold.reader.voice.Mark(
+                                                book = book, title = feed.book, chapter = c,
+                                                chapterTitle = feed.titleOf(c),
+                                                offset = b.srcStart.coerceAtLeast(0),
+                                            ),
+                                        )
+                                    }
                                     if (r.isSuccess) {
-                                        /* 备下的段落挪进这本书自己的目录，过了七天也不会被扫掉。 */
+                                        /* 备下的句子挪进这本书自己的目录，过了七天也不会被扫掉。 */
                                         r.getOrNull()?.let {
                                             runCatching { app.synth.parkOffline(book, c, it, b.text, v.name) }
                                         }
@@ -257,9 +272,9 @@ object Prep {
                 _flow.value = _flow.value.copy(
                     running = false,
                     note = buildString {
-                        append("备好 ${ok.get() + had} 段")
-                        if (had > 0) append("，其中 $had 段用了盘上已有的")
-                        if (miss > 0) append("，$miss 段没成，播放时会重试。")
+                        append("备好 ${ok.get() + had} 句")
+                        if (had > 0) append("，其中 $had 句用了盘上已有的")
+                        if (miss > 0) append("，$miss 句没成，播放时会重试。")
                     },
                 )
             } catch (e: CancellationException) {
@@ -273,7 +288,7 @@ object Prep {
         }
     }
 
-    /** 停手。已经合好的段留在盘上，下次接着用。 */
+    /** 停手。已经合好的句子留在盘上，下次接着用。 */
     fun stop(note: String = "不备了") {
         gen++
         val j = job

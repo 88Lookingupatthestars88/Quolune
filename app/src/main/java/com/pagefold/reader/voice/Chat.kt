@@ -395,7 +395,7 @@ object Chat {
             .post(payload.toRequestBody(json))
             .build()
 
-        /* 暂停要把连接一起掐掉 —— 只 cancel 协程，阻塞着的读还会一直读到完。 */
+        /* 暂停要把连接一起掐掉，只 cancel 协程，阻塞着的读还会一直读到完。 */
         val call = http.newCall(req)
         coroutineContext[Job]?.invokeOnCompletion { why ->
             if (why is kotlinx.coroutines.CancellationException) runCatching { call.cancel() }
@@ -433,7 +433,7 @@ object Chat {
         }
     }
 
-    /** 拉清单。拉不到给空表，界面让用户自己填 —— 不猜。 */
+    /** 拉清单。拉不到给空表，界面让用户自己填，不猜。 */
     suspend fun models(cfg: ChatCfg): List<String> = withContext(Dispatchers.IO) {
         val base = (cfg.base ?: "").trim()
         if (base.isBlank()) return@withContext emptyList()

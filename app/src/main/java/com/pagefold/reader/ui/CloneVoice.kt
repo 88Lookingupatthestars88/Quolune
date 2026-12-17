@@ -334,7 +334,7 @@ engine = engine!!.id,
 param = made.param,
 desc = note.trim(),
 )
-/* 做成之后立刻念一次。不是为了试听 —— 是为了激活：MiniMax 那副七天内不用会被删，这次合成就是那条「用了」。 */
+/* 做成之后立刻念一次。不是为了试听，是为了激活：MiniMax 那副七天内不用会被删，这次合成就是那条「用了」。 */
                                 withContext(Dispatchers.IO) {
                                     runCatching {
                                         app.synth.make(

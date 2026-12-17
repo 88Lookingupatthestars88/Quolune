@@ -8,7 +8,14 @@ import android.speech.tts.TextToSpeechService
 import com.pagefold.reader.App
 import com.pagefold.reader.book.Cue
 import com.pagefold.reader.voice.Catalog
+import com.pagefold.reader.voice.Clip
 import com.pagefold.reader.voice.Voice
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /** 让别的应用也能用 Quolune 的声音。 */
@@ -103,10 +110,34 @@ class TtsEngine : TextToSpeechService() {
     }
 
     override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
+        /* 这一段跑在 framework 的合成线程上，栈顶没有别人接。异常漏出去就是整个进程死。 */
+        try {
+            speak(request, callback)
+        } catch (_: Throwable) {
+            runCatching { callback.error() }
+        }
+    }
+
+    /** [onSynthesizeText] 的正身。异常一律往上抛，由调用方收尾。 */
+    private fun speak(request: SynthesisRequest, callback: SynthesisCallback) {
         stopped = false
 
         val full = request.text.orEmpty().trim()
         if (full.isEmpty()) {
+            runCatching { callback.error() }
+            return
+        }
+
+        /*
+         * 被别的应用绑起来念字时，这个进程可能只起了一半：书库、音色表、合成器一样都没有。
+         * 条款没同意也不念，别的应用递进来的字，不能替用户点那个同意。
+         */
+        if (!app.ensure()) {
+            runCatching { callback.error() }
+            return
+        }
+        val s = app.field.now
+        if (s.consentRev < com.pagefold.reader.ui.CONSENT_REV) {
             runCatching { callback.error() }
             return
         }
@@ -125,7 +156,6 @@ class TtsEngine : TextToSpeechService() {
             callback.audioAvailable(pad, 0, pad.size)
         }
 
-        val s = app.field.now
         val voices = runCatching { pool() }.getOrDefault(Catalog.MIMO)
         val want = voiceNameOf(request)?.removePrefix("tl:")
         val v = voices.firstOrNull { it.id == want }
@@ -137,7 +167,8 @@ class TtsEngine : TextToSpeechService() {
             return
         }
 
-        /* 音色页调过这一副就用它那套；没调过才听系统来的，系统没给就用全局。 */
+        /* 音色页调过这一副就用它那套；没调过才听系统来的，系统没给就用全局。
+         * 走到这儿 [App.ensure] 已经过了，这张表一定在。 */
         val own = if (app.vtune.has(v.id)) app.vtune.of(v.id) else null
         val speed = own?.speed ?: runCatching { request.speechRate }.getOrDefault(100).let {
             if (it in 20..400) it else s.speed
@@ -149,52 +180,85 @@ class TtsEngine : TextToSpeechService() {
         var until = System.currentTimeMillis() + FIRST_MS
         var fed = 0
         val cap = runCatching { callback.maxBufferSize }.getOrDefault(4096).coerceAtLeast(2048)
+        val parts = pieces(full)
+        val conc = s.concurrency.coerceIn(1, 6)
 
         try {
-            for (piece in chunk(full)) {
-                if (stopped) return
-                /* 已经超时就收尾。没出过声的话，下面会照实报失败。 */
-                if (System.currentTimeMillis() > until) break
-                val reading = Cue.of(piece, null, null, s.style, !s.cue)
-                val dark = if (v.reactsToStyle) reading else null
-                val clip = runCatching {
-                    kotlinx.coroutines.runBlocking {
-                        app.synth.make(
-                            s, v, piece, dark,
-                            bakeSpeed = speed, bakePitch = pitch,
-                        )
+            runBlocking {
+                val slots = Array(parts.size) { CompletableDeferred<Clip?>() }
+                val queue = Channel<Int>(Channel.UNLIMITED)
+                parts.indices.forEach { queue.trySend(it) }
+                queue.close()
+                val jobs = (0 until conc).map {
+                    launch(Dispatchers.IO) {
+                        for (i in queue) {
+                            if (stopped) { slots[i].complete(null); continue }
+                            val piece = parts[i]
+                            val reading = Cue.of(piece, null, null, s.style, !s.cue)
+                            val dark = if (v.reactsToStyle) reading else null
+                            val clip = runCatching {
+                                app.synth.make(
+                                    s, v, piece, dark,
+                                    bakeSpeed = speed, bakePitch = pitch,
+                                    mark = com.pagefold.reader.voice.Mark(book = com.pagefold.reader.voice.Mark.OUTSIDE),
+                                )
+                            }.getOrNull()
+                            slots[i].complete(clip)
+                        }
                     }
-                }.getOrNull()
-                if (clip == null) continue
-                val raw = runCatching { Pcm.read(clip.file) }.getOrNull()
-                if (raw == null || raw.pcm.isEmpty()) continue
-                val pcm = to24k(raw)
-                var off = 0
-                while (off < pcm.size) {
-                    if (stopped) return
-                    val n = minOf(cap, pcm.size - off)
-                    val r = runCatching { callback.audioAvailable(pcm, off, n) }
-                        .getOrDefault(TextToSpeech.ERROR)
-                    if (r != TextToSpeech.SUCCESS) return
-                    off += n
-                    fed += n
                 }
-                runCatching { app.synth.notePlayed(clip, piece, v.name) }
-                /* 出声了。后面每段各算各的，一整段长文不该被总时限砍断。 */
-                until = System.currentTimeMillis() + NEXT_MS
-                // 句间留一点，别像机器播报
-                if (reading.pauseMs > 0) {
-                    val silence = ByteArray(RATE / 1000 * reading.pauseMs * 2)
-                    var o2 = 0
-                    while (o2 < silence.size) {
-                        if (stopped) return
-                        val n = minOf(cap, silence.size - o2)
-                        val r = runCatching { callback.audioAvailable(silence, o2, n) }
-                            .getOrDefault(TextToSpeech.ERROR)
-                        if (r != TextToSpeech.SUCCESS) return
-                        o2 += n
-                        fed += n
+                try {
+                    for (i in parts.indices) {
+                        if (stopped) break
+                        val left = until - System.currentTimeMillis()
+                        if (left <= 0) break
+                        val clip = withTimeoutOrNull(left) { slots[i].await() }
+                        if (clip == null) {
+                            /* 这一句还没好又等满了：停在这儿，别把后面的先念出去。 */
+                            if (!slots[i].isCompleted) break
+                            continue
+                        }
+                        val raw = runCatching { Pcm.read(clip.file) }.getOrNull()
+                        if (raw == null || raw.pcm.isEmpty()) continue
+                        val pcm = to24k(raw)
+                        var off = 0
+                        var bad = false
+                        while (off < pcm.size) {
+                            if (stopped) break
+                            val n = minOf(cap, pcm.size - off)
+                            val r = runCatching { callback.audioAvailable(pcm, off, n) }
+                                .getOrDefault(TextToSpeech.ERROR)
+                            if (r != TextToSpeech.SUCCESS) { bad = true; break }
+                            off += n
+                            fed += n
+                        }
+                        if (bad || stopped) break
+                        runCatching {
+                            app.synth.notePlayed(
+                                clip, parts[i], v.name,
+                                com.pagefold.reader.voice.Mark(book = com.pagefold.reader.voice.Mark.OUTSIDE),
+                            )
+                        }
+                        /* 出声了。后面每段各算各的，一整段长文不该被总时限砍断。 */
+                        until = System.currentTimeMillis() + NEXT_MS
+                        /* 句间留一点，别像机器播报。 */
+                        val reading = Cue.of(parts[i], null, null, s.style, !s.cue)
+                        if (reading.pauseMs > 0) {
+                            val silence = ByteArray(RATE / 1000 * reading.pauseMs * 2)
+                            var o2 = 0
+                            while (o2 < silence.size) {
+                                if (stopped) break
+                                val n = minOf(cap, silence.size - o2)
+                                val r = runCatching { callback.audioAvailable(silence, o2, n) }
+                                    .getOrDefault(TextToSpeech.ERROR)
+                                if (r != TextToSpeech.SUCCESS) break
+                                o2 += n
+                                fed += n
+                            }
+                        }
                     }
+                } finally {
+                    jobs.forEach { runCatching { it.cancel() } }
                 }
             }
         } catch (_: Throwable) {
@@ -208,22 +272,40 @@ class TtsEngine : TextToSpeechService() {
         runCatching { callback.done() }
     }
 
-    /** 按句号切开，一段别太长，免得调用方等太久。 */
-    private fun chunk(text: String): List<String> {
+    /** 按句子切开。首句尽快出声，后面的并发合成。 */
+    private fun pieces(text: String): List<String> {
         val src = if (text.length > MAX_TOTAL) text.substring(0, MAX_TOTAL) else text
-        val out = ArrayList<String>(8)
+        val out = ArrayList<String>(16)
         val sb = StringBuilder()
-        src.forEach { c ->
+        fun push() {
+            val one = sb.toString().trim()
+            if (one.isNotEmpty()) out += one
+            sb.setLength(0)
+        }
+        for (c in src) {
+            if (c == '\n') { push(); continue }
             sb.append(c)
-            val cut = c == '。' || c == '！' || c == '？' || c == '；' || c == '\n'
-            if ((cut && sb.length >= 12) || sb.length >= MAX_ONE) {
-                val one = sb.toString().trim()
-                if (one.isNotEmpty()) out += one
-                sb.setLength(0)
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '!' || c == '?' || c == ';') {
+                push(); continue
+            }
+            if (sb.length >= MAX_ONE) {
+                var cut = -1
+                for (k in sb.length - 1 downTo sb.length / 2) {
+                    if (sb[k] == '，' || sb[k] == '、' || sb[k] == ',' || sb[k] == '：' || sb[k] == ':') {
+                        cut = k + 1
+                        break
+                    }
+                }
+                if (cut > 0) {
+                    val head = sb.substring(0, cut).trim()
+                    if (head.isNotEmpty()) out += head
+                    val rest = sb.substring(cut)
+                    sb.setLength(0)
+                    sb.append(rest)
+                } else push()
             }
         }
-        val tail = sb.toString().trim()
-        if (tail.isNotEmpty()) out += tail
+        push()
         return if (out.isEmpty()) listOf(src) else out
     }
 

@@ -35,9 +35,6 @@ internal object Wav {
     }
 
 
-    /** 归一化的目标电平。均方根，约合 −17 dBFS。 */
-    private const val TARGET = 0.14f
-
     /** 峰值留的余量。顶到这儿就不再往上抬，免得削波。 */
     private const val CEIL = 0.97f
 
@@ -50,6 +47,7 @@ internal object Wav {
         if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte()) return bytes
 
         var i = 12
+        var i2 = -1
         var dataAt = -1
         var dataLen = 0
         var channels = 0
@@ -60,6 +58,7 @@ internal object Wav {
             val id = String(bytes, i, 4, Charsets.US_ASCII)
             val n = le32(bytes, i + 4)
             if (id == "fmt ") {
+                i2 = i
                 if (i + 8 + 16 > bytes.size) return bytes
                 format = (bytes[i + 8].toInt() and 0xFF) or ((bytes[i + 9].toInt() and 0xFF) shl 8)
                 channels = (bytes[i + 10].toInt() and 0xFF) or ((bytes[i + 11].toInt() and 0xFF) shl 8)
@@ -76,42 +75,40 @@ internal object Wav {
         if (dataAt < 0 || dataLen < 32) return bytes
         if (format != 1 || bits != 16 || channels !in 1..2) return bytes
 
-        /* 每八个样本取一个算均方根：一段几十万样本，全算一遍没必要。 */
-        val step = channels * 2 * 8
-        var sum = 0.0
-        var n = 0
-        var peak = 0
-        var at = dataAt
-        val end = dataAt + dataLen - 1
-        while (at + 1 <= end) {
-            val v = ((bytes[at].toInt() and 0xFF) or (bytes[at + 1].toInt() shl 8)).toShort().toInt()
-            val a = if (v < 0) -v else v
-            if (a > peak) peak = a
-            sum += (v.toDouble() / 32768.0) * (v.toDouble() / 32768.0)
-            n++
-            at += step
-        }
-        if (n == 0 || peak == 0) return bytes
-        val rms = Math.sqrt(sum / n).toFloat()
-        if (rms < 1e-4f) return bytes
-
-        val want = TARGET * pct.coerceIn(50, 200) / 100f
-        var g = want / rms
-        val cap = CEIL / (peak.toFloat() / 32768f)
-        if (g > cap) g = cap
-        g = g.coerceIn(0.05f, 6f)
-        if (Math.abs(g - 1f) < 0.03f) return bytes
-
+        /* 响度按帧的 90 分位量，跟播放侧同一把尺子。限幅会吃掉一点响度，量完再补，两三轮到位。 */
+        val rate = (bytes[i2 + 12].toInt() and 0xFF) or ((bytes[i2 + 13].toInt() and 0xFF) shl 8) or
+            ((bytes[i2 + 14].toInt() and 0xFF) shl 16) or ((bytes[i2 + 15].toInt() and 0xFF) shl 24)
+        val want = Loud.TARGET * pct.coerceIn(50, 200) / 100f
         val out = bytes.copyOf()
-        var p = dataAt
-        while (p + 1 < dataAt + dataLen) {
-            var v = ((out[p].toInt() and 0xFF) or (out[p + 1].toInt() shl 8)).toShort().toInt()
-            v = (v * g).toInt().coerceIn(-32768, 32767)
-            out[p] = (v and 0xFF).toByte()
-            out[p + 1] = ((v shr 8) and 0xFF).toByte()
-            p += 2
+        val top = CEIL * 32768f
+        val knee = top * 0.80f
+        val span = top - knee
+        var moved = false
+        var round = 0
+        while (round < 4) {
+            val pl = Loud.of(out, dataAt, dataLen, channels, rate)[0]
+            if (pl <= 1e-4f) break
+            val g = (want / pl).coerceIn(0.05f, 8f)
+            if (Math.abs(g - 1f) < 0.03f) break
+            moved = true
+            var p = dataAt
+            while (p + 1 < dataAt + dataLen) {
+                val v = ((out[p].toInt() and 0xFF) or (out[p + 1].toInt() shl 8)).toShort().toInt()
+                var x = v * g
+                val ax = if (x < 0f) -x else x
+                if (ax > knee) {
+                    val k = (ax - knee) / span
+                    val lim = knee + span * (k / (1f + k))
+                    x = if (x < 0f) -lim else lim
+                }
+                val s = x.toInt().coerceIn(-32768, 32767)
+                out[p] = (s and 0xFF).toByte()
+                out[p + 1] = ((s shr 8) and 0xFF).toByte()
+                p += 2
+            }
+            round++
         }
-        return out
+        return if (moved) out else bytes
     }
 
     private fun le32(b: ByteArray, at: Int): Int =
@@ -197,6 +194,58 @@ internal object Wav {
         val out = java.io.ByteArrayOutputStream(head.size() + data.size)
         out.write(head.toByteArray()); out.write(data)
         return out.toByteArray()
+    }
+
+    /** 从 16 位 PCM 封一个 wav。给解码后的 mp3 用。 */
+    fun pcm(pcm: ByteArray, rate: Int, channels: Int): ByteArray {
+        val ch = channels.coerceIn(1, 2)
+        val r = rate.coerceAtLeast(8000)
+        val fmt = ByteArray(16)
+        fun le16(at: Int, v: Int) { fmt[at] = (v and 0xFF).toByte(); fmt[at + 1] = ((v ushr 8) and 0xFF).toByte() }
+        fun le32(at: Int, v: Int) {
+            fmt[at] = (v and 0xFF).toByte(); fmt[at + 1] = ((v ushr 8) and 0xFF).toByte()
+            fmt[at + 2] = ((v ushr 16) and 0xFF).toByte(); fmt[at + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+        le16(0, 1); le16(2, ch); le32(4, r); le32(8, r * ch * 2); le16(12, ch * 2); le16(14, 16)
+        return build(fmt, pcm)
+    }
+
+    private fun build(fmt: ByteArray, data: ByteArray): ByteArray {
+        val total = 36 + fmt.size + 8 + data.size
+        val head = java.io.ByteArrayOutputStream(fmt.size + 44)
+        fun le32(v: Int) {
+            head.write(v and 0xFF); head.write((v ushr 8) and 0xFF)
+            head.write((v ushr 16) and 0xFF); head.write((v ushr 24) and 0xFF)
+        }
+        head.write("RIFF".toByteArray(Charsets.US_ASCII)); le32(total)
+        head.write("WAVE".toByteArray(Charsets.US_ASCII))
+        head.write("fmt ".toByteArray(Charsets.US_ASCII)); le32(fmt.size); head.write(fmt)
+        head.write("data".toByteArray(Charsets.US_ASCII)); le32(data.size)
+        val out = java.io.ByteArrayOutputStream(head.size() + data.size)
+        out.write(head.toByteArray()); out.write(data)
+        return out.toByteArray()
+    }
+
+    /**
+     * 裁掉这一段两头多余的静音。头裁掉 [leadMs]，尾只留 [keepTailMs]。
+     * 不是 16 位 PCM wav 就原样返回。
+     */
+    fun trim(b: ByteArray, leadMs: Int, keepTailMs: Int): ByteArray {
+        val fmt = fmtChunk(b) ?: return b
+        val data = dataChunk(b) ?: return b
+        if (fmt.size < 16) return b
+        val ch = ((fmt[2].toInt() and 0xFF) or ((fmt[3].toInt() and 0xFF) shl 8)).coerceIn(1, 2)
+        val rate = (fmt[4].toInt() and 0xFF) or ((fmt[5].toInt() and 0xFF) shl 8) or
+            ((fmt[6].toInt() and 0xFF) shl 16) or ((fmt[7].toInt() and 0xFF) shl 24)
+        if (rate <= 0) return b
+        val perMs = (rate.toLong() * ch * 2 / 1000).coerceAtLeast(1).toInt()
+        val from = (leadMs.coerceAtLeast(0) * perMs).coerceIn(0, data.size)
+        val to = if (keepTailMs < 0) data.size
+        else (data.size - keepTailMs * perMs).coerceAtLeast(from)
+        if (from == 0 && to == data.size) return b
+        val cut = data.copyOfRange(from, to)
+        if (cut.size < 256) return b
+        return build(fmt, cut)
     }
 
     private fun chunk(b: ByteArray, want: String): ByteArray? {

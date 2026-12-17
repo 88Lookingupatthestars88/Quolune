@@ -59,7 +59,7 @@ class VoiceTune(ctx: Context) {
             gson.fromJson<MutableMap<String, Vt>>(f.readText(), type)
                 ?: mutableMapOf()
         }.getOrDefault(mutableMapOf())
-        /* 缺键时 Gson 不走 Kotlin 构造器、也不看可空性，照直往字段里塞 null —— 一读就是 NPE。 */
+        /* 缺键时 Gson 不走 Kotlin 构造器、也不看可空性，照直往字段里塞 null，一读就是 NPE。 */
         val clean = m.mapValues { (_, v) ->
             v.copy(
                 mood = v.mood ?: "",
@@ -115,7 +115,7 @@ enum class Knob(val cn: String) {
 * 一套协议能调哪几样。
 *
 * @param model 有的家看模型分能力：小米的 voicedesign 不接受 voice，
-* @param kind  造出来的音色只认那句描述，复刻的只认那段录音 —— 这两类不给调。
+* @param kind  造出来的音色只认那句描述，复刻的只认那段录音，这两类不给调。
 */
 object Caps {
 
@@ -159,7 +159,7 @@ object Caps {
 
     fun of(proto: String, model: String, kind: String = ""): List<Knob> {
         val m = model.lowercase()
-        /* 造出来的音色：声音是那句描述生成的，但快慢、音调、温度它照样认 ——这几样是跟那句描述一起从同一条 user 消息发过去的，不冲突。 */
+        /* 造出来的音色：声音是那句描述生成的，但快慢、音调、温度它照样认，这几样是跟那句描述一起从同一条 user 消息发过去的，不冲突。 */
         if (kind == "design" || m.contains("voicedesign")) {
             return if (proto == "mimo") listOf(Knob.SPEED, Knob.PITCH, Knob.TEMP) else emptyList()
         }

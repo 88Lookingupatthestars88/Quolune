@@ -8,7 +8,7 @@ import java.io.File
 * 一句话：谁在书里的哪一处，说了什么。
 *
 * @param ch 章号（0 起，跟 [Chapters] 那张表同一套编号）
-* @param at 章内偏移。指向引号里第一个字 —— 拿它就能回阅读页定位
+* @param at 章内偏移。指向引号里第一个字，拿它就能回阅读页定位
 * @param text 引号里那一段，掐过 120 字。跳转用的是 [at]，不是它
 */
 data class Quote(
@@ -29,7 +29,7 @@ object Lines {
     /**
 * 句库版本。判据或存法一改就加一，老书进书架重扫。
 */
-    const val LINES_VER = 15
+    const val LINES_VER = 17
 
     /** 句库改过几次。界面拿它当 remember 的键：重扫完、删书、补建都要重算一次「没认出还有几句」。 */
     val tick = androidx.compose.runtime.mutableIntStateOf(0)
@@ -65,6 +65,16 @@ object Lines {
         return names.all { it.isBlank() || it in built }
     }
 
+
+    /** 这本书的句库文件占多少字节，算进「库里的书」。 */
+    fun sizeOf(ctx: Context, bookId: String): Long {
+        val d = dir(ctx, bookId)
+        var n = 0L
+        runCatching {
+            d.walkTopDown().forEach { if (it.isFile) n += it.length() }
+        }
+        return n
+    }
 
     fun drop(ctx: Context, bookId: String) {
         head.remove(bookId)
@@ -763,7 +773,7 @@ object Lines {
             while (p < end) {
                 val c = t[p]
                 if (c !in '\u4e00'..'\u9fa5') { p++; continue }
-                /* 前面是汉字、又不是「的」——这一处不是词的开头。 */
+                /* 前面是汉字、又不是「的」，这一处不是词的开头。 */
                 if (p > 0) {
                     val prev = t[p - 1]
                     /* 前面还挂着字：「邮差小陈」「洛华医生」。 */

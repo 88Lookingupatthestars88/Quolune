@@ -173,7 +173,7 @@ class SysVoice(ctx: Context) {
     /**
      * 这台引擎能念的话音。一副也念不出来就给空表。
      *
-     * 判据是试念一句能不能落出一个完整文件 —— 引擎报出来的话音表里，
+     * 判据是试念一句能不能落出一个完整文件，引擎报出来的话音表里，
      * 只有语言没有语音包的那种照样列得出，不试就分不清。
      */
     suspend fun usable(pkg: String): List<Voice> = withContext(Dispatchers.IO) {
@@ -266,7 +266,7 @@ class SysVoice(ctx: Context) {
     /**
      * 让这一台引擎把 [text] 念进 [out]。
      *
-     * 判据是 onDone，不是文件大小 —— 引擎一边合成一边往文件里写，
+     * 判据是 onDone，不是文件大小，引擎一边合成一边往文件里写，
      * 写到多少字节跟念完没念完没关系。
      */
     suspend fun file(

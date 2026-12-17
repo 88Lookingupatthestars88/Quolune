@@ -207,7 +207,7 @@ object Codec {
 
     /**
      * 文件里还有没有需要规范化的东西：裸 CR、全角空格、零宽字符、BOM。
-     * 已经规范化过的文件不用再写一遍 —— 这一步在每次开书时都要走一趟。
+     * 已经规范化过的文件不用再写一遍，这一步在每次开书时都要走一趟。
      */
     private fun needsNorm(f: File): Boolean {
         FileInputStream(f).use { ins ->
@@ -220,7 +220,7 @@ object Codec {
                 for (i in 0 until n) {
                     val v = b[i].toInt() and 0xFF
                     if (v == 0x0D) return true
-                    /* 三字节序列逐个比，不看首字节就判 —— 中文每个字的首字节都在 E2..EF。 */
+                    /* 三字节序列逐个比，不看首字节就判，中文每个字的首字节都在 E2..EF。 */
                     if (p2 == 0xE3 && p1 == 0x80 && v == 0x80) return true
                     if (p2 == 0xE2 && p1 == 0x80 && (v in 0x8B..0x8D)) return true
                     if (p2 == 0xEF && p1 == 0xBB && v == 0xBF) return true

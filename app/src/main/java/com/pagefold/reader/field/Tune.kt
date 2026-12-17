@@ -17,14 +17,12 @@ object Tune {
         Triple("paraGap2", "段间距", "段落间的额外空白，0 表示仅换行"),
         Triple("turn", "翻法", "0 左右翻，1 上下滚"),
         // ── 读法 ──
-        Triple("leadChars", "起播先合多少字", "起播只等这一块合完。调小出声快，后面容易接不上"),
-        Triple("headFirst", "先念第一行就出声", "起播只合第一行，不等整块"),
-        Triple("prefetchChars", "先备多少字", "往后提前合成的字数。开到一半就停，不够再接"),
-        Triple("gapMs", "两句之间歇多久", "句与句之间的停顿，单位毫秒"),
-        Triple("reqIntervalMs", "传输间隔", "向同一服务商发起两次请求的最小间隔，本机限流，与合成速度无关"),
-        Triple("retry", "遇到失误，重试", "单段合成失败后的重试次数，0 表示不重试，该段跳过"),
-        Triple("retryDelayMs", "失误后等待时长", "两次重试之间的固定间隔，单位毫秒"),
-        Triple("concurrency", "同时开几路", "对同一服务商的并发请求上限"),
+        Triple("playSentences", "本次播放合成句数", "在同一次播放中，先合成这么多句；播放到总数的一半时，再合成下一批。"),
+        Triple("gapMs", "两句之间歇多久", "相邻两句之间的停顿，单位毫秒。"),
+        Triple("reqIntervalMs", "传输间隔", "向同一个声源发起两次请求的最小间隔，单位毫秒。"),
+        Triple("retry", "遇到失误，重试", "单句合成失败后的重试次数，0 表示不重试。"),
+        Triple("retryDelayMs", "失误后等待时长", "两次重试之间的间隔，单位毫秒。"),
+        Triple("concurrency", "同时开几路", "同一时间向同一个声源发起的请求数。"),
     )
 
     /** 每一格的上下限与步长。 */
@@ -34,10 +32,9 @@ object Tune {
         "padH" -> intArrayOf(8, 48, 2)
         "paraGap2" -> intArrayOf(0, 40, 2)
         "turn" -> intArrayOf(0, 1, 1)
-        "leadChars" -> intArrayOf(60, 400, 20)
-        "headFirst" -> intArrayOf(0, 1, 1)
-        "prefetchChars" -> intArrayOf(600, 12000, 300)
-        "gapMs", "reqIntervalMs" -> intArrayOf(0, 3000, 100)
+        "playSentences" -> intArrayOf(1, 60, 1)
+        "gapMs" -> intArrayOf(0, 1000, 20)
+        "reqIntervalMs" -> intArrayOf(0, 3000, 100)
         "retry" -> intArrayOf(0, 5, 1)
         "retryDelayMs" -> intArrayOf(200, 5000, 200)
         "concurrency" -> intArrayOf(1, 10, 1)
@@ -50,9 +47,7 @@ object Tune {
         "padH" -> "dp"
         "paraGap2" -> "sp"
         "turn" -> ""
-        "leadChars" -> "字"
-        "headFirst" -> ""
-        "prefetchChars" -> "字"
+        "playSentences" -> "句"
         "gapMs", "reqIntervalMs", "retryDelayMs" -> "毫秒"
         "retry" -> "次"
         "concurrency" -> "路"
@@ -65,9 +60,7 @@ object Tune {
         "padH" -> s.padH
         "paraGap2" -> s.paraGap
         "turn" -> if (s.turn == TurnMode.FLIP) 0 else 1
-        "leadChars" -> s.leadChars
-        "headFirst" -> if (s.headFirst) 1 else 0
-        "prefetchChars" -> s.prefetchChars
+        "playSentences" -> s.playSentences
         "gapMs" -> s.gapMs
         "reqIntervalMs" -> s.reqIntervalMs
         "retry" -> s.retry
@@ -108,9 +101,7 @@ object Tune {
         if (m.containsKey("padH")) out = out.copy(padH = m.getValue("padH").coerceIn(8, 48))
         if (m.containsKey("paraGap2")) out = out.copy(paraGap = m.getValue("paraGap2").coerceIn(0, 40))
         if (m.containsKey("turn")) out = out.copy(turnMode = if (m.getValue("turn") == 0) "FLIP" else "SCROLL")
-        if (m.containsKey("prefetchChars")) out = out.copy(prefetchChars = m.getValue("prefetchChars"))
-        if (m.containsKey("leadChars")) out = out.copy(leadChars = m.getValue("leadChars").coerceIn(60, 400))
-        if (m.containsKey("headFirst")) out = out.copy(headFirst = m.getValue("headFirst") != 0)
+        if (m.containsKey("playSentences")) out = out.copy(playSentences = m.getValue("playSentences").coerceIn(1, 60))
         if (m.containsKey("chunkChars")) out = out.copy(chunkChars = m.getValue("chunkChars").coerceIn(200, 2000))
         if (m.containsKey("gapMs")) out = out.copy(gapMs = m.getValue("gapMs"))
         if (m.containsKey("reqIntervalMs")) out = out.copy(reqIntervalMs = m.getValue("reqIntervalMs"))

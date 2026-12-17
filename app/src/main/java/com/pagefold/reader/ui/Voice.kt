@@ -97,7 +97,7 @@ import com.pagefold.reader.kit.LocalListRoom
 /** 情绪档。写了就按写的来，没写就按选的那档。 */
 val STYLES = listOf("平静", "温和", "严肃", "激昂", "悲伤", "欢快")
 
-/** 音色页。顶上那张卡是现在用的这一副，左右滑——滑到哪一副就是哪一副，不用再点一下「用」。 */
+/** 音色页。顶上那张卡是现在用的这一副，左右滑，滑到哪一副就是哪一副，不用再点一下「用」。 */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun VoiceScreen(
@@ -144,6 +144,8 @@ fun VoiceScreen(
     var dropAsk by remember { mutableStateOf<Voice?>(null) }
     /** 批量删除那张确认纸开着没有。 */
     var bulkAsk by remember { mutableStateOf(false) }
+    /** 试听要念的那一句。打字时不写盘，点试听才落一次；别处改了这句，这里跟着换。 */
+    var probe by remember(s.probeLine) { mutableStateOf(s.probeLine) }
 
     DisposableEffect(Unit) {
         onDispose { /* 试听不随页面销毁，见 Audition */ }
@@ -181,7 +183,7 @@ fun VoiceScreen(
     val tuneDirty = draft != savedTune
 
     fun use(v: Voice) {
-        // 已经就是它：不重复写盘。判断用名字与 param 两样 —— defaultVoice 存的是名字。
+        // 已经就是它：不重复写盘。判断用名字与 param 两样，defaultVoice 存的是名字。
         val was = app.field.now.defaultVoice
         // 存下来的名字可能是空的，而界面已经靠兜底亮着一副；这时也要照样写进去。
         if (v.name == was || v.param == was) return
@@ -203,7 +205,7 @@ fun VoiceScreen(
             hearing = v.id
             /* 试听念手上这份，不读上次存下的。 */
             val live = if (v.id == currentId) draft else null
-            val line = "这一段，念给你听。"
+            val line = probe.ifBlank { "这一段，念给你听。" }
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     val mood = live?.mood?.ifBlank { s.style } ?: s.style
@@ -366,7 +368,7 @@ fun VoiceScreen(
                             modifier = Modifier.fillMaxWidth().height(132.dp)
                         ) { page ->
                             // 越界保护：pool 在「关一副声源」时会变短，
-                            // 而 pager 还要再画一帧旧位置 —— 直接 pool[page] 会炸。
+                            // 而 pager 还要再画一帧旧位置，直接 pool[page] 会炸。
                             val v = pool.getOrNull(page) ?: return@HorizontalPager
                             CardVoice(
                                 v = v,
@@ -380,6 +382,52 @@ fun VoiceScreen(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
+                    }
+                }
+
+                /* 试听的那一句。挑完音色就在手边，跟试听页共用同一句。 */
+                item { Label("试听一句") }
+                item {
+                    Column(Modifier.padding(horizontal = Sz.gutter)) {
+                        Card {
+                            Column(Modifier.padding(top = 12.dp, bottom = 12.dp)) {
+                                com.pagefold.reader.kit.Field(
+                                    value = probe,
+                                    onChange = { probe = it.take(160) },
+                                    placeholder = "写一句想听的",
+                                    singleLine = false,
+                                    maxLines = 5,
+                                    minHeight = 76.dp,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val v = curVoice
+                                    val on = v != null && Audition.isOn(v.id)
+                                    Btn(
+                                        when {
+                                            v != null && hearing == v.id -> "合成中"
+                                            on -> "停"
+                                            else -> "试听"
+                                        },
+                                        {
+                                            if (v != null) {
+                                                app.field.edit { it.copy(probeLine = probe) }
+                                                say(v)
+                                            }
+                                        },
+                                        BtnKind.GHOST,
+                                        enabled = v != null && hearing == null,
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        if (v == null) "先挑一副" else "用「" + nowShow + "」念",
+                                        fontSize = Sz.micro.sp, color = skin.inkFaint,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -518,7 +566,7 @@ fun VoiceScreen(
                 groups.forEach { (name, list) ->
                     val shown = list.filterNot { it.id in folded }
                     if (shown.isEmpty()) return@forEach
-                    // 标题右边写这一家能给什么，不写「多少副」—— 数字对他没有用。
+                    // 标题右边写这一家能给什么，不写「多少副」，数字对他没有用。
                     item { Label(name) }
                     /* 一行一项进懒加载。一整家几十副塞进一个 item，滚起来是一帧画完几十行。 */
                     items(shown, key = { "v-" + it.id }) { v ->
@@ -840,13 +888,13 @@ internal fun openTtsSettings(ctx: Context): Boolean {
     val pm = ctx.packageManager
     val flag = Intent.FLAG_ACTIVITY_NEW_TASK
 
-    // 1) 标准入口。系统的「文字转语音输出」设置页。
+    // 标准入口：系统的「文字转语音输出」设置页。
     runCatching {
         ctx.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(flag))
         return true
     }
 
-    // 2) 各家改名了也能撞上：把系统设置里带 tts 的页面翻出来
+    // 各家改名了也能撞上：把系统设置里带 tts 的页面翻出来
     runCatching {
         val acts = pm.getPackageInfo("com.android.settings", PackageManager.GET_ACTIVITIES)
             .activities.orEmpty()
@@ -862,7 +910,7 @@ internal fun openTtsSettings(ctx: Context): Boolean {
         }
     }
 
-    // 3) 只剩这一个出口
+    // 只剩这一个出口
     runCatching {
         ctx.startActivity(
             Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(flag)
@@ -1519,37 +1567,6 @@ private fun Field(
     }
 }
 
-/** 一档一行：标题、当前值、一排可选档位。 */
-@Composable
-private fun StepRow(
-    label: String,
-    values: List<Int>,
-    value: Int,
-    text: (Int) -> String,
-    onPick: (Int) -> Unit,
-) {
-    val s = LocalSkin.current
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(label, fontSize = 14.sp, color = s.ink)
-            Spacer(Modifier.weight(1f))
-            Text(
-                text(value), fontSize = 20.sp, color = s.flame,
-                fontWeight = FontWeight.Medium, fontFamily = s.numFont
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            values.forEach { v ->
-                PickChip(text(v), v == value, { onPick(v) }, Modifier.padding(end = 6.dp))
-            }
-        }
-    }
-}
-
 // ─────────────────────────────────────────────────────────────
 // 判断这一副属于哪套协议、会发哪个模型
 // ─────────────────────────────────────────────────────────────
@@ -1634,17 +1651,37 @@ internal fun TuneRows(
         Card {
             Column(Modifier.padding(vertical = 2.dp)) {
                 if (has(com.pagefold.reader.field.Knob.SPEED)) {
-                    StepRow(
-                        "语速", com.pagefold.reader.field.Caps.SPEEDS, draft.speed,
-                        { com.pagefold.reader.field.Caps.speedText(it) },
-                        { onChange(draft.copy(speed = it)) },
+                    /* 尺子拖到任意一格：0.5–3.0，每格 0.05。 */
+                    Ruler(
+                        "语速", draft.speed.toFloat(), 50f, 300f, 5f,
+                        { onChange(draft.copy(speed = it.roundToInt())) },
+                        format = { com.pagefold.reader.field.Caps.speedText(it.roundToInt()) },
                     )
+                    /* 底下这几档点一下就到，省得拖。两行铺开，不横着滚，滚起来末档只露半个字。 */
+                    val steps = com.pagefold.reader.field.Caps.SPEEDS
+                    Column(Modifier.padding(top = 6.dp, bottom = 2.dp)) {
+                        steps.chunked(4).forEach { rowOf ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                rowOf.forEach { v ->
+                                    PickChip(
+                                        com.pagefold.reader.field.Caps.speedText(v),
+                                        v == draft.speed,
+                                        { onChange(draft.copy(speed = v)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 if (has(com.pagefold.reader.field.Knob.PITCH)) {
-                    StepRow(
-                        "音调", com.pagefold.reader.field.Caps.PITCHES, draft.pitch,
-                        { com.pagefold.reader.field.Caps.pitchText(it) },
-                        { onChange(draft.copy(pitch = it)) },
+                    Ruler(
+                        "音调", draft.pitch.toFloat(), 50f, 200f, 5f,
+                        { onChange(draft.copy(pitch = it.roundToInt())) },
+                        low = "50%", high = "200%",
+                        format = { com.pagefold.reader.field.Caps.pitchText(it.roundToInt()) },
                     )
                 }
                 if (has(com.pagefold.reader.field.Knob.VOLUME)) {
@@ -1833,14 +1870,14 @@ private fun VoiceTuneSheet(
     val model = modelOf(v, s.engines)
     val knobs = com.pagefold.reader.field.Caps.of(proto, model, v.kind)
 
-    // 没调过这一副，就从它自己的原速起 —— 不跟读书页的倍速。
+    // 没调过这一副，就从它自己的原速起，不跟读书页的倍速。
     val saved = remember(v.id) {
         if (app.vtune.has(v.id)) app.vtune.of(v.id) else com.pagefold.reader.field.Vt()
     }
     var cur by remember(v.id) { mutableStateOf(saved) }
     val dirty = cur != saved
 
-    /* 这张纸里也能试听。调完不听见，就得先存下、退出去、在列表里再找一次那一行 —— 三步里两步是多余的。 */
+    /* 这张纸里也能试听。调完不听见，就得先存下、退出去、在列表里再找一次那一行，三步里两步是多余的。 */
     val scope = rememberCoroutineScope()
     val playing = Audition.isOn(v.id)
     var hearing by remember(v.id) { mutableStateOf(false) }

@@ -4,8 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,10 +52,15 @@ import com.pagefold.reader.kit.Btn
 import com.pagefold.reader.kit.BtnKind
 import com.pagefold.reader.kit.Empty
 import com.pagefold.reader.kit.IconBtn
+import com.pagefold.reader.kit.LocalListRoom
 import com.pagefold.reader.kit.LocalSkin
 import com.pagefold.reader.kit.Sz
 import com.pagefold.reader.kit.tap
+import com.pagefold.reader.book.Cadence
 import com.pagefold.reader.voice.Audition
+import com.pagefold.reader.voice.LedgerEntry
+import com.pagefold.reader.voice.segCountOf
+import com.pagefold.reader.voice.Mark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,7 +68,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.pagefold.reader.kit.LocalListRoom
 
 /** 家底里的那几本账。 */
 enum class StoreKind(val title: String) {
@@ -84,7 +87,18 @@ private data class Piece(
     val sub: String,
     val bytes: Long = 0L,
     val play: String? = null,
+    /** 这一行代表的那几段。删的时候按它删。 */
+    val keys: List<String> = emptyList(),
+    /** 点这一行到下一层。 */
+    val into: Boolean = false,
+    /** 从这一条音频的几成处开始放，0..1。段落落在块中间时靠它跳。 */
+    val at: Float = 0f,
+    /** 播放止点，0..1。 */
+    val until: Float = 1f,
 )
+
+/** 一层列表：行，以及页头该写的那句。 */
+private class Level(val rows: List<Piece>, val head: String)
 
 @Composable
 fun StoreScreen(
@@ -97,10 +111,14 @@ fun StoreScreen(
 ) {
     val skin = LocalSkin.current
     var rows by remember { mutableStateOf<List<Piece>>(emptyList()) }
+    var head by remember { mutableStateOf(kind.title) }
     /* 取数还没回来。这时不画空态。 */
     var loaded by remember(kind) { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
     var gen by remember { mutableStateOf(0) }
+    /* 进到哪本书、哪一章。书的 key 见 [shelfKeyOf]；章 −1 = 还停在章那一层。 */
+    var openBook by remember(kind) { mutableStateOf<String?>(null) }
+    var openCh by remember(kind) { mutableIntStateOf(-1) }
     // 谁在响只有 Audition 知道。这里跟着它走，不另存一份。
     val playing = Audition.playingId
     var msg by remember { mutableStateOf<String?>(null) }
@@ -110,36 +128,103 @@ fun StoreScreen(
     /** 等着确认的那一批。null = 没有在问。 */
     var sure by remember { mutableStateOf<Set<String>?>(null) }
 
-    BackHandler { onBack() }
-
-    LaunchedEffect(kind, gen) {
-        rows = withContext(Dispatchers.IO) { load(kind, app) }
-        loaded = true
-        picked = picked.filter { id -> rows.any { it.id == id } }.toSet()
+    fun up() {
+        when {
+            openCh >= 0 -> openCh = -1
+            openBook != null -> openBook = null
+            else -> { onBack(); return }
+        }
+        picked = emptySet()
     }
 
-    val total = rows.sumOf { it.bytes }
+    BackHandler { up() }
+
+    LaunchedEffect(kind, gen, openBook, openCh) {
+        val got = withContext(Dispatchers.IO) {
+            runCatching { load(kind, app, openBook, openCh) }.getOrNull()
+        }
+        val list = got?.rows.orEmpty().distinctBy { it.id }
+        rows = list
+        head = got?.head ?: kind.title
+        loaded = true
+        picked = picked.filter { id -> list.any { it.id == id } }.toSet()
+    }
+
+    /* 页头只写点进来的那个标题。 */
+
     val allOn = rows.isNotEmpty() && picked.size == rows.size
+
+    /* 选中的行展开成条目键：章节、书那两层的行带着它下面全部条目键。
+     * 音频、原文、句表写到本应用的外部目录 export。 */
+    fun exportOut(ids: Set<String>) {
+        val sel = rows.filter { it.id in ids }
+        if (sel.isEmpty()) return
+        val want = sel.flatMap { if (it.keys.isEmpty()) listOf(it.id) else it.keys }.toSet()
+        scope.launch {
+            var n = 0
+            withContext(Dispatchers.IO) {
+                val ctx = app.applicationContext
+                val dir = File(ctx.getExternalFilesDir(null), "export").apply { mkdirs() }
+                val all = app.synth.ledger()
+                val list = StringBuilder()
+                want.forEach { k ->
+                    val e = all.firstOrNull { it.key == k } ?: return@forEach
+                    val f = app.synth.fileOf(e.key, e.ext) ?: return@forEach
+                    val name = e.key.replace('#', '_') + ".qla"
+                    runCatching {
+                        f.copyTo(File(dir, name), true)
+                        n++
+                    }
+                    list.append(e.key).append('\t')
+                        .append(e.voice).append('\t')
+                        .append(e.chapter).append('\t')
+                        .append(e.offset).append('\t')
+                        .append(e.title).append('\t')
+                        .append(e.text.replace('\n', ' ').replace('\t', ' '))
+                        .append('\n')
+                    val segKey = e.key.substringBefore('#')
+                    val segs = app.synth.segsOf(segKey)
+                    if (segs != null) {
+                        val sb = StringBuilder()
+                        segs.forEach { sg -> sb.append(sg.start).append('\t').append(sg.end).append('\t').append(sg.ms).append('\n') }
+                        File(dir, segKey + ".segs").writeText(sb.toString())
+                    }
+                }
+                if (list.isNotEmpty()) File(dir, "ledger.tsv").writeText(list.toString())
+            }
+            msg = "导出 $n 段到 export 文件夹"
+        }
+    }
 
     fun wipe(ids: Set<String>) {
         if (ids.isEmpty()) return
-        if (playing != null && ids.contains(playing)) Audition.stop()
-        val jobs = ids.mapNotNull { id -> rows.firstOrNull { it.id == id } }
+        /* 行对应一个条目键；书、章两层的行包含其下全部条目键。 */
+        val keys = rows.filter { it.id in ids }.flatMap { if (it.keys.isEmpty()) listOf(it.id) else it.keys }
+        val hit = keys.toSet()
+        val jobs = rows.filter { it.id in ids }
+        /* 正在播放的条目属于待删集合时停止播放。 */
+        val playingId = playing
+        val playingHit = playingId != null && (
+            hit.contains(playingId) ||
+                hit.contains(playingId.substringBeforeLast('#')) ||
+                hit.any { playingId.startsWith("$it#") }
+            )
+        if (playingHit) Audition.stop()
         picked = picked - ids
         /* 先从列表上拿掉再去删盘。等盘删完才刷新的话，一千条就是盯着同一屏等几十秒。 */
         rows = rows.filterNot { it.id in ids }
 
         if (kind == StoreKind.AUDIO || kind == StoreKind.TRIAL) {
             /* 合成出来的音频一次删完：账本只落一次，离开这一页也接着删。 */
-            doing = 0 to jobs.size
+            doing = 0 to hit.size
             app.work.launch {
                 /* 进度直接写 state：snapshot 允许跨线程写，这几个数只用来画一行字。 */
-                val tick: (Int) -> Unit = { at -> doing = at to jobs.size }
-                val gone = runCatching { app.synth.dropAll(jobs.map { it.id }, tick) }.getOrDefault(0)
+                val tick: (Int) -> Unit = { at -> doing = at to hit.size }
+                val gone = runCatching { app.synth.dropAll(hit, tick) }.getOrDefault(0)
                 withContext(Dispatchers.Main) {
                     doing = 0 to 0
-                    msg = if (gone >= jobs.size) "已删 ${jobs.size} 件"
-                    else "删了 $gone 件，${jobs.size - gone} 件没删掉"
+                    msg = if (gone >= hit.size) "已删 ${hit.size} 段"
+                    else "删了 $gone 段，${hit.size - gone} 段没删掉"
                     gen++
                     onChanged()
                 }
@@ -181,7 +266,7 @@ fun StoreScreen(
             msg = when {
                 bad == 0 -> "已删 ${jobs.size} 件"
                 bad == jobs.size -> "一件都没删掉" + why.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
-                else -> "删了 ${jobs.size - bad} 件，${bad} 件没删掉" +
+                else -> "删了 ${jobs.size - bad} 件，$bad 件没删掉" +
                     why.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
             }
             onChanged()
@@ -194,18 +279,13 @@ fun StoreScreen(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = Sz.gutter, top = 8.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconBtn(Icons.Default.ArrowBack, "返回", onBack)
+                IconBtn(Icons.Default.ArrowBack, "返回", onClick = { up() })
                 Spacer(Modifier.width(4.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        kind.title, fontSize = 20.sp, color = skin.ink,
-                        fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont
-                    )
-                    Text(
-                        "${rows.size} 件 · ${size(total)}",
-                        fontSize = 11.sp, color = skin.inkDim
-                    )
-                }
+                Text(
+                    head, fontSize = 20.sp, color = skin.ink,
+                    fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             if (loaded && rows.isEmpty()) {
@@ -237,6 +317,14 @@ fun StoreScreen(
                             fontSize = 12.sp, color = skin.inkDim,
                         )
                     } else if (picked.isNotEmpty()) {
+                        if (kind == StoreKind.AUDIO || kind == StoreKind.TRIAL) {
+                            Btn(
+                                "导出",
+                                { exportOut(picked) },
+                                BtnKind.GHOST
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Btn(
                             "删掉 ${picked.size} 件",
                             { sure = picked.toSet() },
@@ -257,14 +345,42 @@ fun StoreScreen(
                             on = picked.contains(p.id),
                             playing = playing == p.id,
                             onPick = {
-                                picked = if (picked.contains(p.id)) picked - p.id else picked + p.id
+                                /* 按句切好的条目自己的键唯一，整块条目共用块键。 */
+                                val blk = p.keys.firstOrNull()
+                                val shared = blk != null &&
+                                    (kind == StoreKind.AUDIO || kind == StoreKind.TRIAL) &&
+                                    rows.count { it.keys.contains(blk) } > 1
+                                if (shared && blk != null) {
+                                    val ids = rows.filter { it.keys.contains(blk) }.map { it.id }.toSet()
+                                    picked = if (picked.containsAll(ids)) picked - ids else picked + ids
+                                } else {
+                                    picked = if (picked.contains(p.id)) picked - p.id else picked + p.id
+                                }
                             },
+                            onOpen = if (!p.into) null else ({
+                                val id = p.id
+                                if (id.startsWith("b:")) {
+                                    val key = id.substring(2)
+                                    openBook = key
+                                    openCh = if (flat(key)) FLAT else -1
+                                } else if (id.startsWith("c:")) {
+                                    val rest = id.substring(2)
+                                    openCh = rest.substringAfterLast('#').toIntOrNull() ?: -1
+                                }
+                                picked = emptySet()
+                            }),
                             onPlay = {
-                                if (playing == p.id) {
+                                if (doing.second > 0) {
+                                    /* 删除进行中时不允许播放。 */
+                                    msg = "正在删，等它删完再放"
+                                } else if (playing == p.id) {
                                     Audition.stop()
                                 } else {
                                     p.play?.let { path ->
-                                        if (!Audition.play(p.id, path)) msg = "这段解不开"
+                                        val ok = Audition.play(
+                                            p.id, path, frac = p.at, until = p.until,
+                                        )
+                                        if (!ok) msg = "这段解不开"
                                     }
                                 }
                             }
@@ -295,6 +411,7 @@ private fun PieceRow(
     on: Boolean,
     playing: Boolean,
     onPick: () -> Unit,
+    onOpen: (() -> Unit)?,
     onPlay: () -> Unit,
 ) {
     val skin = LocalSkin.current
@@ -333,10 +450,19 @@ private fun PieceRow(
 
         Spacer(Modifier.width(11.dp))
 
-        Column(Modifier.weight(1f)) {
-            Text(p.title, fontSize = 13.sp, color = skin.ink, maxLines = 2, lineHeight = 18.sp)
+        Column(
+            Modifier.weight(1f).tap { if (onOpen != null) onOpen() else onPick() }
+        ) {
+            Text(p.title, fontSize = 13.sp, color = skin.ink, lineHeight = 19.sp)
             Spacer(Modifier.height(3.dp))
             Text(p.sub, fontSize = 10.sp, color = skin.inkFaint, maxLines = 1)
+        }
+
+        if (onOpen != null) {
+            Text(
+                "›", fontSize = 17.sp, color = skin.inkFaint,
+                modifier = Modifier.padding(horizontal = 8.dp).tap { onOpen.invoke() }
+            )
         }
 
         if (p.play != null) {
@@ -362,41 +488,52 @@ private fun PieceRow(
 
 // ── 取数 ─────────────────────────────────────────────────────
 
-private fun load(kind: StoreKind, app: App): List<Piece> = when (kind) {
-    StoreKind.AUDIO, StoreKind.TRIAL -> {
-        val want = kind == StoreKind.TRIAL
-        app.synth.ledger().filter { it.trial == want }.map { e ->
-            val bytes = app.synth.sizeOf(e.key, e.ext)
-            val file = app.synth.fileOf(e.key, e.ext)
+/** 书那一层里，这几档不按章节分层，点进去直接列段落。 */
+private const val FLAT = -2
+
+/** 账本里认不出属于哪本书哪一章的那一档：先前的段落。外部应用用 [Mark.OUTSIDE]。 */
+private const val OLD = "\u0001old"
+
+/** 这一段落在哪一档：书 id、外部应用、还是先前的段落。 */
+private fun shelfKeyOf(e: LedgerEntry): String = when {
+    e.book == Mark.OUTSIDE -> Mark.OUTSIDE
+    /* 按块记的条目没有句子标记，认不出属于哪一句，归先前的段落。 */
+    !e.sent -> OLD
+    e.book.isBlank() || e.chapter < 0 -> OLD
+    else -> e.book
+}
+
+/** 这一档要不要再分章。 */
+private fun flat(key: String): Boolean = key == Mark.OUTSIDE || key == OLD
+
+private fun load(kind: StoreKind, app: App, book: String?, chap: Int): Level = when (kind) {
+    StoreKind.AUDIO, StoreKind.TRIAL -> audio(kind == StoreKind.TRIAL, app, book, chap)
+
+    StoreKind.COVER -> {
+        val rows = app.shelf.all().filter { it.cover.isNotBlank() }.map { b ->
+            val f = File(b.cover)
             Piece(
-                id = e.key,
-                title = e.text.ifBlank { if (e.pending) "合成的一段" else "（空）" },
-                sub = listOf(e.voice, stamp(e.at), size(bytes))
+                id = b.id,
+                title = b.title,
+                sub = listOf(stamp(f.lastModified()), size(f.length()))
                     .filter { it.isNotBlank() }.joinToString(" · "),
-                bytes = bytes,
-                play = file?.absolutePath,
+                bytes = if (f.exists()) f.length() else 0L,
             )
         }
+        Level(rows, "${rows.size} 张 · ${size(rows.sumOf { it.bytes })}")
     }
 
-    StoreKind.COVER -> app.shelf.all().filter { it.cover.isNotBlank() }.map { b ->
-        val f = File(b.cover)
-        Piece(
-            id = b.id,
-            title = b.title,
-            sub = listOf(stamp(f.lastModified()), size(f.length()))
-                .filter { it.isNotBlank() }.joinToString(" · "),
-            bytes = if (f.exists()) f.length() else 0L,
-        )
-    }
-
-    StoreKind.BOOK -> app.shelf.all().map { b ->
-        Piece(
-            id = b.id,
-            title = b.title,
-            sub = "${b.chapters} 章 · ${size(b.bytes)}",
-            bytes = b.bytes,
-        )
+    StoreKind.BOOK -> {
+        val rows = app.shelf.all().map { b ->
+            val total = b.bytes + com.pagefold.reader.book.Lines.sizeOf(app, b.id)
+            Piece(
+                id = b.id,
+                title = b.title,
+                sub = "${b.chapters} 章 · ${size(total)}",
+                bytes = total,
+            )
+        }
+        Level(rows, "${rows.size} 本 · ${size(rows.sumOf { it.bytes })}")
     }
 
     StoreKind.VOICE -> {
@@ -408,7 +545,7 @@ private fun load(kind: StoreKind, app: App): List<Piece> = when (kind) {
         val gson = com.google.gson.Gson()
         val lens = list.map { gson.toJson(it).toByteArray().size.toLong() }
         val sum = lens.sum().coerceAtLeast(1L)
-        list.mapIndexed { i, v ->
+        val rows = list.mapIndexed { i, v ->
             Piece(
                 id = v.id,
                 title = v.name,
@@ -420,18 +557,149 @@ private fun load(kind: StoreKind, app: App): List<Piece> = when (kind) {
                 bytes = total * lens[i] / sum,
             )
         }
+        Level(rows, "${rows.size} 副 · ${size(total)}")
     }
 
-    StoreKind.BG -> Pages.ALL.mapNotNull { (key, label) ->
-        val f = Bg.file(app, key)
-        if (!f.exists()) return@mapNotNull null
-        Piece(
-            id = key,
-            title = label,
-            sub = "${stamp(f.lastModified())} · ${size(f.length())}",
-            bytes = f.length(),
-        )
+    StoreKind.BG -> {
+        val rows = Pages.ALL.mapNotNull { (key, label) ->
+            val f = Bg.file(app, key)
+            if (!f.exists()) return@mapNotNull null
+            Piece(
+                id = key,
+                title = label,
+                sub = "${stamp(f.lastModified())} · ${size(f.length())}",
+                bytes = f.length(),
+            )
+        }
+        Level(rows, "${rows.size} 张 · ${size(rows.sumOf { it.bytes })}")
     }
+}
+
+/**
+ * 「合成的段落」三层：书 → 章 → 段。
+ *
+ * 书和章按书里的先后排；最外面那一层按最近念过的那一段往前挪。
+ * [book] 空 = 书那一层；[chap] = −1 章那一层，[FLAT] 整本一段一段列到底。
+ */
+private fun audio(trial: Boolean, app: App, book: String?, chap: Int): Level {
+    val raw = app.synth.ledger().filter { it.trial == trial }
+    /* 已经按句切开的块只留下逐句条目。 */
+    val have = raw.mapTo(HashSet(raw.size * 2)) { it.key.lowercase() }
+    val all = raw.filter { e ->
+        val k = e.key.lowercase()
+        !(!k.contains('#') && have.any { it.startsWith("$k#") })
+    }
+
+    /* 试听没有书、没有章：一屏到底，新的在上。 */
+    if (trial) {
+        return Level(all.sortedByDescending { it.at }.flatMap { segRows(it, app) }, kindTitle(true))
+    }
+
+    /* 书改名按最新的名字走；书从架上没了，才用账本上那份快照。 */
+    fun nameOf(key: String, first: LedgerEntry): String = when (key) {
+        Mark.OUTSIDE -> "外部应用"
+        OLD -> "先前的段落"
+        else -> app.shelf.find(key)?.title?.takeIf { it.isNotBlank() }
+            ?: first.title.ifBlank { "这本书不在了" }
+    }
+
+    fun sizeOf(e: LedgerEntry) = app.synth.sizeOf(e.key, e.ext)
+
+    if (book == null) {
+        val groups = LinkedHashMap<String, MutableList<LedgerEntry>>()
+        all.forEach { groups.getOrPut(shelfKeyOf(it)) { ArrayList() } += it }
+        val rows = groups.map { (key, list) ->
+            Piece(
+                id = "b:$key",
+                title = nameOf(key, list.first()),
+                sub = "${list.sumOf { segCountOf(it) }} 段 · ${size(list.sumOf { sizeOf(it) })}",
+                bytes = list.sumOf { sizeOf(it) },
+                keys = list.map { it.key },
+                into = true,
+            )
+        }.sortedWith(
+            /* 外部应用垫在书后面，先前的段落再垫一层；书按最近念过的那一段往前。 */
+            compareBy<Piece> { rankOf(it.id) }
+                .thenByDescending { p -> groups[p.id.substring(2)]?.maxOfOrNull { it.at } ?: 0L }
+        )
+        return Level(rows, kindTitle(trial))
+    }
+
+    val mine = all.filter { shelfKeyOf(it) == book }
+    if (mine.isEmpty()) return Level(emptyList(), nameOf(book, LedgerEntry("", "", "", 0L, "")))
+    val title = nameOf(book, mine.first())
+
+    if (chap == FLAT || flat(book)) {
+        /* 不分章的这两档按念的先后倒着排。 */
+        return Level(mine.sortedByDescending { it.at }.flatMap { segRows(it, app) }, title)
+    }
+
+    /* 章名以书里的目录为准。账上那份是开录那一刻记的，可能记早了、记错了。 */
+    val chs = runCatching { com.pagefold.reader.book.Chapters.cached(app, book) }.getOrNull()
+    fun chName(no: Int, fallback: String): String {
+        val t = chs?.getOrNull(no)?.title?.trim().orEmpty()
+        if (t.isNotEmpty()) return t
+        return fallback.ifBlank { if (no >= 0) "第 ${no + 1} 章" else "没标章" }
+    }
+
+    if (chap < 0) {
+        val groups = LinkedHashMap<Int, MutableList<LedgerEntry>>()
+        mine.forEach { groups.getOrPut(it.chapter) { ArrayList() } += it }
+        val rows = groups.map { (no, list) ->
+            Piece(
+                id = "c:$book#$no",
+                title = chName(no, list.first().chapterTitle),
+                sub = "${list.sumOf { segCountOf(it) }} 段 · ${size(list.sumOf { sizeOf(it) })}",
+                bytes = list.sumOf { sizeOf(it) },
+                keys = list.map { it.key },
+                into = true,
+            )
+        }.sortedBy { p -> p.id.substringAfterLast('#').toIntOrNull() ?: Int.MAX_VALUE }
+        return Level(rows, title)
+    }
+
+    /* 章内按书里的先后。没有位置的垫到最后。 */
+    val here = mine.filter { it.chapter == chap }
+        .sortedBy { if (it.offset >= 0) it.offset else Int.MAX_VALUE }
+    val head = chName(chap, here.firstOrNull()?.chapterTitle.orEmpty())
+    return Level(here.flatMap { segRows(it, app) }, head)
+}
+
+/** 这一屏最上面那一行字。 */
+private fun kindTitle(trial: Boolean): String = if (trial) "试听留下的" else "合成的段落"
+
+/**
+ * 列出音频条目：按句分段的条目各占一行，整块条目按 seams 切分为多行。
+ * 删除按条目键执行，各分段互不影响。
+ */
+private fun segRows(e: LedgerEntry, app: App): List<Piece> {
+    val file = app.synth.fileOf(e.key, e.ext)
+    val t = e.text
+    val total = file?.length() ?: 0L
+    val play = file?.absolutePath
+    val key = listOf(e.key)
+    val sub = listOfNotNull(
+        e.voice.takeIf { it.isNotBlank() },
+        stamp(e.at),
+        size(total),
+    ).joinToString(" · ")
+    return listOf(
+        Piece(
+            id = if ('#' in e.key) e.key else "${e.key}#0",
+            title = t.ifEmpty { "（没留下字）" },
+            sub = sub,
+            bytes = total,
+            play = play,
+            keys = key,
+        )
+    )
+}
+
+/** 书那一层的排序：书 0，外部应用 1，先前的段落 2。 */
+private fun rankOf(id: String): Int = when (id) {
+    "b:$OLD" -> 2
+    "b:${Mark.OUTSIDE}" -> 1
+    else -> 0
 }
 
 private fun stamp(at: Long): String =

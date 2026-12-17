@@ -186,7 +186,7 @@ object Speaker {
                 }
                 return h.last().second
             }
-            /* L1b 小句以说类动词收尾 —— 这一句是引导语，主语在整句开头。 */
+            /* L1b 小句以说类动词收尾，这一句是引导语，主语在整句开头。 */
             if (b.speechTail.containsMatchIn(cl)) {
                 val st = sentTail(before)
                 val hn = b.bare(st)
@@ -207,7 +207,7 @@ object Speaker {
             }
         }
 
-        /* L1d 第一人称：「我说：“…”」「我看了他一眼，道：“…”」。只认段首就是「我」的那一句 —— 主语在句首，说话的就是叙述者。 */
+        /* L1d 第一人称：「我说：“…”」「我看了他一眼，道：“…”」。只认段首就是「我」的那一句，主语在句首，说话的就是叙述者。 */
         if (b.me.isNotEmpty() && before.isNotEmpty()) {
             val st = sentTail(before).trimStart('\u3000', ' ', '\r')
             if (st.startsWith("我") && b.speechTail.containsMatchIn(st)) return b.me
@@ -230,8 +230,6 @@ object Speaker {
             val pick = pool.firstOrNull { b.gender[it.second] == want } ?: continue
             return pick.second
         }
-
-        /* 相邻小句里有人名、但没有说类动词时，不取最近的：那句里第一个名字往往是器物或状语（「目光有一种劫后余生的感觉」）。 */
 
         /* L4 整段兜底：这一段从头到尾只提过一个名字，而且这个名字站在段首或分句首。 */
         if (lead.isNotEmpty()) {
@@ -337,7 +335,7 @@ object Look {
     /** 名字不该以这些字收尾：它们是动词、虚词、方位词的字头。 */
     private const val VERBEND =
         "在到说看想去来走做有为把将被要会能该过成使给对从向于同和与及等道询呼赞喝斥责骂喊叫嚷吼叹念诵吟诉述议辩唤问应回答讲吩咐咐嘱喃咕嘟" +
-            /* 文言单字。名字不会以「曰」「谓」收尾 —— 那是「操曰」「帝曰」的尾巴。 */
+            /* 文言单字。名字不会以「曰」「谓」收尾，那是「操曰」「帝曰」的尾巴。 */
             "曰谓"
 
     /** 名字不该以这些字收尾：身体、五官、神色。这堆后面必接名词，不是人。 */
@@ -640,7 +638,7 @@ object Look {
         val w = raw
         if (w.length < 2 || w.length > 5) return false
         for (c in w) if (!han(c) || c in BAD) return false
-        /* 收尾字表、词表都只有简体一份，只看这一格归一 —— 整串换掉会误伤名字本身。 */
+        /* 收尾字表、词表都只有简体一份，只看这一格归一，整串换掉会误伤名字本身。 */
         val last = Han.of(w.last())
         if (last in TAIL) return false
         /* 以说类动词收尾的，多半是「应道」「報說」这种半截。 */
@@ -674,7 +672,6 @@ object Look {
         if (last in SIGHT_END) return false
         /* 指示词。 */
         if (w in setOf("后者", "前者", "其余", "其他", "对方", "彼此", "双方", "两方")) return false
-        /* 首字落在这张表里的是「状语 + 动词」。 */
         /* 四字串多是成语和描写语。音译名以译音字收尾，放行。 */
         if (w.length >= 4 && w[0] !in Words.surname && !isCall(w) && last !in TONE) {
             /* 「邮差小陈」「洛华医生」：前面挂着一个称谓，剥掉之后剩下那截才是名字。 */
@@ -825,7 +822,7 @@ object Look {
             return false
         }
 
-        /* 说类动词。多字的也要看后面那个字 ——不看的话「房门开口处」「众人解释道」里的「开口」「解释」会被当成有人在说话。 */
+        /* 说类动词。多字的也要看后面那个字，不看的话「房门开口处」「众人解释道」里的「开口」「解释」会被当成有人在说话。 */
         fun verbAt(p: Int): Boolean {
             if (p >= n) return false
             val c = text[p]
@@ -904,7 +901,7 @@ object Look {
                         }
                     }
 
-                    /* 表快满了就丢掉只露过一面的 —— 它们不可能是这本书的角色。 */
+                    /* 表快满了就丢掉只露过一面的，它们不可能是这本书的角色。 */
                     if (tally.size > capA * 3 / 5) tally.compact()
                 }
                 p++
@@ -1173,7 +1170,7 @@ object Look {
                     see(leftN, v, text[i - 1])
                     if (text[i - 1] in OBJ_LEFT) objN[v]++
                 }
-                /* 下面是「当说话人」的判据，只在分句开头算 —— 「知道」里的「道」不算说。 */
+                /* 下面是「当说话人」的判据，只在分句开头算，「知道」里的「道」不算说。 */
                 if (atClause) {
                     /* 名字后面隔一串动作再接冒号，也算他在说话。 */
                     var far = e
@@ -1323,7 +1320,7 @@ object Look {
                 if (v < 0) { k++; continue }
                 // 受话人：对/向/朝/给/被/把 后面那个不是主语。
                 if (k > 0 && text[k - 1] in PREP) { k += use; continue }
-                /* 名字后面紧跟逗号、顿号、的 —— 那是呼语或状语，不是主语。 */
+                /* 名字后面紧跟逗号、顿号、的，那是呼语或状语，不是主语。 */
                 val nx = if (k + use < n) text[k + use] else ' '
                 if (nx == '，' || nx == ',' || nx == '、') { k += use; continue }
                 /* 不在「名字 + 说类动词」或「名字 + ：」里露过面的，不是人。 */
@@ -1368,7 +1365,7 @@ object Look {
                 val b = nameIn(ss, qs)
                 if (b >= 0) return b
             }
-            /* 引号后面从右引号的下一格开始 —— 从 qs+1 开始是引号里面的字。 */
+            /* 引号后面从右引号的下一格开始，从 qs+1 开始是引号里面的字。 */
             val from2 = minOf(pe, qe + 1)
             if (from2 >= pe) return -1
             var ce = from2
@@ -1433,7 +1430,7 @@ object Look {
 
         val padded = LinkedHashSet<String>(seg.size + names.size)
         for ((w, c) in seg) if (keepOf(w, c)) padded.add(w)
-        /* 自称词那一路也要过最后一刀 —— 它捞到的不全是名字（「笑容」也在里头）。 */
+        /* 自称词那一路也要过最后一刀，它捞到的不全是名字（「笑容」也在里头）。 */
         for ((w, c) in tagged) if (c >= 2 && keepOf(w, 0)) padded.add(w)
         for (w in names) {
             if (w in padded) continue
@@ -1445,7 +1442,7 @@ object Look {
         )
         /* 合并同一个人。频次按「当说话人 + 进候选池」两边一起看。 */
         fun weight(w: String): Int = (seg[w] ?: 0) * 2 + (short[w] ?: 0)
-        /* 右邻种类。这一族里谁更「独立」看它 ——独立的那一个是名字本体，另一个是切多了。 */
+        /* 右邻种类。这一族里谁更「独立」看它，独立的那一个是名字本体，另一个是切多了。 */
         fun rightOf(w: String): Int {
             val k = id[w] ?: return 0
             return rightN[k]?.size ?: 0
@@ -1589,7 +1586,7 @@ object Look {
         out.sortByDescending { it.lines }
         /* 大书能数出上万个人名，绝大多数只露过一两面。 */
         if (n > 1_000_000) {
-            /* 大书收口：通称要说过二十句才算角色 —— 「一个男人」「那个少年」常常只露一面。 */
+            /* 大书收口：通称要说过二十句才算角色，「一个男人」「那个少年」常常只露一面。 */
             val keep = ArrayList<CastName>(minOf(out.size, 3000))
             for (c in out) {
                 if (c.name in Words.people && c.lines < 20) continue
@@ -1603,7 +1600,7 @@ object Look {
         return if (max > 0 && out.size > max) out.subList(0, max) else out
     }
 
-    /** 通称判定。整串是一个称谓（掌柜、城主），或者串里挂着称谓 ——前面挂着称谓的也算角色，不是路人。 */
+    /** 通称判定。整串是一个称谓（掌柜、城主），或者串里挂着称谓，前面挂着称谓的也算角色，不是路人。 */
     private fun isCall(w: String): Boolean {
         if (Words.people.contains(w) || Words.titles.contains(w)) return true
         if (w.length <= 2) return false
@@ -1625,7 +1622,7 @@ object Look {
 * @param cand     进候选池的次数（同义词：它一共露过几次面）
 * @param right    右邻字的种类数
 * @param de       前面是「的」的次数
-* @param headComma 段首紧跟逗号的次数 —— 呼语（「老李，你来了」）
+* @param headComma 段首紧跟逗号的次数，呼语（「老李，你来了」）
 * @param total    全书出现次数
 * @param loc      后面跟方位词的次数
 * @param subj     当主语的次数（后面接虚词或动词）
@@ -1674,12 +1671,12 @@ object Look {
         if (last in COMP_END && w.length >= 3 && w[0] !in Words.surname) return false
 
         /*
-* 词表挡一道，放在所有捷径前面 —— 自称词那一路也不该把「笑容」捞进来。
+* 词表挡一道，放在所有捷径前面，自称词那一路也不该把「笑容」捞进来。
 */
         val sur0 = w[0] in Words.surname
         val nick0 = w.length >= 2 && w[0] in "老小阿"
         val call0 = isCall(w)
-        /* 词表挡一道。繁体串查两遍：原文一遍、归一后一遍，任一命中都算 ——归一偶尔会把一个字换错，两遍都查才不会漏掉该挡的。 */
+        /* 词表挡一道。繁体串查两遍：原文一遍、归一后一遍，任一命中都算，归一偶尔会把一个字换错，两遍都查才不会漏掉该挡的。 */
         if (!call0) {
             var kind = Lex.kind(w)
             if (kind == 0) {
@@ -1706,7 +1703,7 @@ object Look {
         }
         /* 以单字副词、连词开头的两字串。姓氏里的曾、莫、方、连不在表内。 */
         if (w.length <= 3 && Han.of(w[0]) in LEAD_ADV) return false
-        /* 两字串，首字既不是姓氏、也不是「老小阿」、也不是称谓 —— 那它要拿出更多证据。 */
+        /* 两字串，首字既不是姓氏、也不是「老小阿」、也不是称谓，那它要拿出更多证据。 */
         val plainShape = w.length == 2 && !sur0 && !nick0 && !call0 && Han.of(w[0]) !in TONE
 
         /* 露过二十次往上、没当过主语、也没有对白挂在名下：不留。 */
@@ -1742,19 +1739,19 @@ object Look {
         /* 出现几十次往上、几乎不当主语、没有对白：后面接的是固定那个字，是词里的一截。 */
         if (!shape.small && total >= 30 && quote < 2 && c + colon < 3 && subj * 8 < total)
             return false
-        /* 大半时候后面跟的是「里 / 上 / 中」—— 那是个地方，不是人。 */
+        /* 大半时候后面跟的是「里 / 上 / 中」，那是个地方，不是人。 */
         if (total >= 6 && loc * 2 > total) return false
-        /* 大半时候前面是「把 / 拿 / 送」—— 那是被搬来搬去的东西，不是人。 */
+        /* 大半时候前面是「把 / 拿 / 送」，那是被搬来搬去的东西，不是人。 */
         if (total >= 2 && obj * 2 > total) return false
 
-        /* 名字后面直接一个冒号 —— 剧本、对白体里全靠这一条。 */
+        /* 名字后面直接一个冒号，剧本、对白体里全靠这一条。 */
         if (colon >= 2) return true
         /* 只见过一次冒号、右邻还只有一种字的，多半是「霍然大笑道」切出来的半截。 */
         if (colon >= 1 && (sur || nick || call) && (shape.small || colon >= 2 || right >= 2)) return true
         /* 不成名字形状的两字串，靠「名字 + ：」单独一条不够，还得右邻也活。 */
         if (colon >= 1 && !plainShape && (shape.small || colon >= 2 || right >= 2)) return true
 
-        /* 当过说话人。长书要两次以上、右邻三种以上 ——「跪倒道」「忐忑道」只记一次、右邻只有「道」和标点，过不了这一关。 */
+        /* 当过说话人。长书要两次以上、右邻三种以上，「跪倒道」「忐忑道」只记一次、右邻只有「道」和标点，过不了这一关。 */
         /* 四字、没当过主语、末字不是译音字：成语和短语。 */
         if (w.length == 4 && Han.of(w.last()) !in TONE && subj * 3 < total) return false
         /* 右邻种类少过出现次数的一半、几乎不当主语、没有对白：不是人。 */
@@ -1767,7 +1764,7 @@ object Look {
         /* 对白几乎全挂在这串名下。 */
         if (quote >= 2 && quote * 2 >= maxOf(total, 2)) return true
         if (c >= 2 && quote * 2 >= c) return true
-        /* 两字串、首字不是姓氏、也不是「老小阿」或称谓 —— 光「像在说话」不够。 */
+        /* 两字串、首字不是姓氏、也不是「老小阿」或称谓，光「像在说话」不够。 */
         if (plainShape && quote >= 2 && right >= 3) return true
         if (plainShape && c >= 3 && right >= 4 && quote >= 1 && subj * 8 >= total) return true
 
@@ -1799,7 +1796,7 @@ object Look {
         /* 当主语三次以上，而且当主语占它出现的次数一成以上。 */
         if (!plainShape && subj >= 3 && right >= 4 && subj * 8 >= total) return true
         if (plainShape && subj >= 6 && right >= 5 && quote >= 1) return true
-        /* 四字音译名。末字是译音字、右邻活、全书露面三次以上 ——「卡斯帕尔」「艾尔德里克」在中文里没有别的用法，而它们的引导语常写成「……的某某，那个……的人，低声道：」，前面几条都够不着。 */
+        /* 四字音译名。末字是译音字、右邻活、全书露面三次以上，「卡斯帕尔」「艾尔德里克」在中文里没有别的用法，而它们的引导语常写成「……的某某，那个……的人，低声道：」，前面几条都够不着。 */
         if (trans && right >= 3 && cand >= 3) return true
         /* 短篇：全书只出现三四次的人，右邻天然少，上面几条都够不着。 */
         if ((nick || call) && bound + de >= 2 && right >= 2 && (subj >= 1 || c >= 1)) return true
@@ -2016,7 +2013,7 @@ object Match {
         return ""
     }
 
-    /** 这句话里这个名字从哪儿开始。优先取引号外面那一处 —— 引号里的是在叫他，不是他在说。 */
+    /** 这句话里这个名字从哪儿开始。优先取引号外面那一处，引号里的是在叫他，不是他在说。 */
     private fun pick(body: String, ways: List<String>): Pair<Int, String>? {
         var best: Pair<Int, String>? = null
         var inside = false

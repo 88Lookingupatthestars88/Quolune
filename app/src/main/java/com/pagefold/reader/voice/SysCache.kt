@@ -28,7 +28,7 @@ object SysCache {
     /**
      * 一台引擎的那一份。
      *
-     * @param at 读到它的时刻。隔一天重验一次 —— 语音包装了、卸了都在引擎那边改。
+     * @param at 读到它的时刻。隔一天重验一次，语音包装了、卸了都在引擎那边改。
      */
     private data class Held(val voices: List<Voice> = emptyList(), val at: Long = 0L)
 

@@ -37,7 +37,7 @@ object Counts {
         version.intValue++
     }
 
-    /** 进度只在整数百分比变了才落一次 —— 一本书几千章，每章都刷会把界面拖住。 */
+    /** 进度只在整数百分比变了才落一次，一本书几千章，每章都刷会把界面拖住。 */
     private fun mark(id: String, p: Int): Boolean {
         val v = p.coerceIn(0, 100)
         if (pcts[id] == v) return false
@@ -190,7 +190,7 @@ object Counts {
 */
                         Lines.drop(app, id)
 
-                        /* 句库。名单出来的那几个人才收 —— 名单外的不存，免得存一屋子垃圾。 */
+                        /* 句库。名单出来的那几个人才收，名单外的不存，免得存一屋子垃圾。 */
                         say(id, "记他的话")
                         Lines.build(
                             app, id, raw, chs, next, next.pins,

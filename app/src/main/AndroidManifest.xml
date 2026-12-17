@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 把小声的那一句抬上来，用系统自带的声音增强器 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 复刻嗓音要当场录一段。只用来录样本，不后台收音。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 

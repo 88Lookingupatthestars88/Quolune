@@ -17,11 +17,11 @@ object Join {
     /**
      * 这两段能不能接在一起。
      *
-     * 只认容器和波形参数，不认音色和调门 —— 两个人一来一回正是最该接起来的时候。
+     * 只认容器和波形参数，不认音色和调门，两个人一来一回正是最该接起来的时候。
      * mp3 一律不接：几段 mp3 顺着连起来，头里那个帧数只算第一段，时长、进度全对不上。
      */
     fun same(a: Clip, b: Clip): Boolean {
-        if (a.ext != "wav" || b.ext != "wav") return false
+        /* 认内容不认后缀：落盘一律 .qla，wav 还是 mp3 看文件头。 */
         val fa = fmtOf(a.file) ?: return false
         val fb = fmtOf(b.file) ?: return false
         return fa.contentEquals(fb)

@@ -177,7 +177,7 @@ object CloneApi {
         }
     }
 
-    /** MiniMax：两步。1. POST {base}/v1/files/upload  purpose=voice_clone  → fil。 */
+    /** MiniMax：两步。先 POST {base}/v1/files/upload 拿 file_id，再调复刻。 */
     private fun cloneMiniMax(
         ctx: Context,
         base: String,
@@ -193,7 +193,7 @@ object CloneApi {
         try {
             tmp.writeBytes(bytes)
 
-            // 1. 传文件
+            // 传文件
             val up = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("purpose", "voice_clone")
@@ -214,7 +214,7 @@ object CloneApi {
                 }.getOrNull() ?: throw IOException("上传录音没给出 file_id：${s.take(180)}")
             }
 
-            // 2. 复刻。voice_id 自己起，首字母是英文字母。
+            // 复刻。voice_id 自己起，首字母是英文字母。
             val vid = "tl" + System.currentTimeMillis().toString(36)
             val payload = buildString {
                 append("{\"file_id\":").append(quote(fid))

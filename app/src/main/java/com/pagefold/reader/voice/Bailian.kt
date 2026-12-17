@@ -16,6 +16,7 @@ object Bailian {
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -66,7 +67,7 @@ object Bailian {
             append("\"voice\":").append(quote(voice.ifBlank { "Cherry" })).append(",")
             append("\"language_type\":").append(quote(lang.ifBlank { "Chinese" }))
             // 官方 input 只认 text / voice / language_type。多塞一个语速字段，
-            // 有的部署直接回 400 —— 所以念速不在这一层传，交给播放器。
+            // 有的部署直接回 400，所以念速不在这一层传，交给播放器。
             append("}}")
         }
 

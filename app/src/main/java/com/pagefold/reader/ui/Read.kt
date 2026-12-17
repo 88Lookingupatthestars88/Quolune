@@ -321,12 +321,7 @@ private class Atlas(
 private class Slot<T>(var v: T? = null)
 
 /**
- * 一块正文在屏幕上的样子：它的字、排版结果、窗口位置、两头的全书偏移。
- *
- * 选区的底色和两个手柄全部由这一份算，父层只认这一处。
- */
-/**
- * 底色。选区与朗读高亮都由每一块自己画 —— 父层那张表里的坐标可能已经过期。
+ * 底色。选区与朗读高亮都由每一块自己画，父层那张表里的坐标可能已经过期。
  *
  * @param dotId 起点落在哪一块，[dotLocal] 是块内下标；cap 同。
  * @param order 块在屏上的先后。
@@ -438,7 +433,7 @@ private class Laid(
     /** 段与段之间多空出来的高度（sp）。 */
     val gapSp: Float = paraGap.coerceIn(0, 40).toFloat()
 
-    /** 那条空行里每一行的高度 —— 是 [gapSp] 的一半。 */
+    /** 那条空行里每一行的高度，是 [gapSp] 的一半。 */
     private val gapLineSp: Float get() = gapSp / 2f
     /** 每个签是不是「未识别出」。跟 tf/tt/ta 一一对应。 */
     private val tu = ArrayList<Boolean>(512)
@@ -453,6 +448,9 @@ private class Laid(
 
     /** 章名那一段在原文里的起点。排版把它写成标题，正文那一段不排。 */
     private var leadFrom = -1
+
+    /** 这一章在全书里的起点。 */
+    val chapterStart: Int get() = a.chStart.getOrElse(ch) { 0 }
 
     /** 这一章从第几个段到第几个段（滚动那一档用一小块）。 */
     init {
@@ -753,6 +751,7 @@ private fun splitInto(
     out: MutableList<Pg>,
     from0: Int,
     maxNew: Int,
+    ss: List<com.pagefold.reader.book.Sentence>? = null,
 ): Int {
     if (loom.len <= 0 && loom.built) {
         if (out.isEmpty()) out.add(Pg(0, 0))
@@ -842,6 +841,24 @@ private fun splitInto(
                 else (from + 1).coerceAtMost(total2)
             }
             if (page == null) page = Pg(from, e, 0)
+            /* 页尾落在句子中间：把这一句整个挪到下一页。整句比一页还长时不动。 */
+            if (ss != null && page.end > page.start && page.end >= loom.headLen) {
+                val rel = loom.abs(page.end) - loom.chapterStart
+                if (rel >= 0) {
+                    val si = com.pagefold.reader.book.Sentences.at(ss, rel)
+                    val one = ss.getOrNull(si)
+                    if (one != null && rel > one.srcStart && rel < one.srcEnd) {
+                        val at = loom.rendered(loom.chapterStart + one.srcStart)
+                        if (at > page.start && at < page.end) {
+                            val body = pageBody(loom, page.start, at)
+                            val t3 = runCatching {
+                                m.measure(body, style = style, constraints = cs)
+                            }.getOrNull()
+                            page = Pg(page.start, at, if (t3 != null && t3.lineCount > 0) t3.lineCount else page.lines)
+                        }
+                    }
+                }
+            }
         }
         out.add(page)
         added++
@@ -887,6 +904,23 @@ private class ChapterCache(
     var marksOf: ((Int) -> java.util.SortedMap<Int, String>?)? = null
         private set
 
+    /** 这一章的行表。切页按句界对齐时用。 */
+    var sentOf: ((Int) -> List<Line>?)? = null
+
+    /** 每章各句的起点，按章缓存。 */
+    private val sents = HashMap<Int, List<com.pagefold.reader.book.Sentence>>()
+
+    fun sentList(ch: Int): List<com.pagefold.reader.book.Sentence>? {
+        sents[ch]?.let { return it }
+        val lines = sentOf?.invoke(ch) ?: return null
+        if (lines.isEmpty()) return null
+        val ss = runCatching { com.pagefold.reader.book.Sentences.of(lines) }.getOrDefault(emptyList())
+        if (ss.isEmpty()) return null
+        if (sents.size > 8) sents.clear()
+        sents[ch] = ss
+        return ss
+    }
+
     /**
      * 换一次签子来源。[sig] 是这个闭包的「第几版」（算完一章、开关换了都会变）。
      *
@@ -918,6 +952,7 @@ private class ChapterCache(
         pgs.remove(k)
         at.remove(k)
         done.remove(k)
+        sents.remove(k)
         ver++
         resets++
     }
@@ -1005,8 +1040,9 @@ private class ChapterCache(
         val list = pgs.getOrPut(ch) { ArrayList<Pg>(64) }
         var from = at[ch] ?: 0
         var n = 0
+        val ss = sentList(ch)
         while (ch !in done && list.size < want && n < cap) {
-            from = splitInto(measurer, loom, style, w, h, list, from, 1)
+            from = splitInto(measurer, loom, style, w, h, list, from, 1, ss)
             at[ch] = from
             n++
             /* 全章排完、页也切到头了，才算这一章切完。 */
@@ -1066,7 +1102,7 @@ fun ReadScreen(
         /* 切出来的章数跟架上记的对不上就回写一次：架上不能写一套、书里是另一套。 */
         if (value.isNotEmpty()) app.shelf.setChapters(book.id, value.size)
     }
-    /* 每章在书里叫第几章。「序」占着目录第一个位置，但它不是第 1 章 —— 页脚、书架、听书台都读这一份。 */
+    /* 每章在书里叫第几章。「序」占着目录第一个位置，但它不是第 1 章，页脚、书架、听书台都读这一份。 */
     val chNos = remember(chapters) { com.pagefold.reader.book.ChapterNo.of(chapters) }
 
     val atlas by produceState<Atlas?>(null, full, chapters) {
@@ -1207,7 +1243,7 @@ fun ReadScreen(
             old.box = p.box
         }
     }
-    // 我们自己发起的滚动，别当成用户手动划走。
+    // 程序自己发起的滚动，别当成用户手动划走。
     var autoScroll by remember { mutableStateOf(false) }
     var listTop by remember { mutableFloatStateOf(0f) }
     var userMoved by remember { mutableStateOf(false) }
@@ -1247,7 +1283,6 @@ fun ReadScreen(
 
     val bar = remember { BookBar2() }
     val list = rememberLazyListState()
-    /* 选中一段。跟正文用同一把尺子（全书绝对偏移）。 */
 
     /* 正文那一层在窗口里的起点。手柄按窗口坐标画。 */
     var rootAt by remember { mutableStateOf(Offset.Zero) }
@@ -1280,7 +1315,7 @@ fun ReadScreen(
 
     /*
      * 点一下正文：选区开着就收掉，没有选区才开合控制条。
-     * 只有这一条路会收选区 —— 拖手柄、拖页面、按名签都不碰它。
+     * 只有这一条路会收选区，拖手柄、拖页面、按名签都不碰它。
      */
     fun tapBlank() {
         if (!canTap()) return
@@ -1348,7 +1383,7 @@ fun ReadScreen(
             com.pagefold.reader.book.Marks.dropBook(book.id)
         }
     }
-    /* 这本书的账。名字签、朗读的说话人都照它来 —— 句库怎么写的，正文就怎么显示。 */
+    /* 这本书的账。名字签、朗读的说话人都照它来，句库怎么写的，正文就怎么显示。 */
     val whoMap = remember(book.id, castKey, com.pagefold.reader.book.Lines.tick.intValue) {
         com.pagefold.reader.book.Who.byChapter(app, book.id)
     }
@@ -1436,6 +1471,19 @@ fun ReadScreen(
         val cache = LinkedHashMap<Int, List<Line>>()
         val p = profileOf(app, bookNow, effNow)
         val chunk = effNow.chunkChars.coerceIn(200, 2000)
+        fun build(i: Int): List<Line> {
+            val c = chapters.getOrNull(i)
+            val text = if (c == null) "" else
+                t.substring(c.start.coerceIn(0, t.length), c.end.coerceIn(0, t.length))
+            if (text.isBlank()) return emptyList()
+            /* 单句改派和账都要跟着念的那条路走。 */
+            val pins = cbMark.pins.filter { it.ch == i }.associate { it.at to it.who }
+            val row = whoMap[i]
+            return Cast.plan(text, p, chunk).map { ln ->
+                val got = pins[ln.srcStart] ?: row?.get(ln.srcStart) ?: return@map ln
+                ln.copy(speaker = if (got == com.pagefold.reader.book.Lines.UNSURE) "" else got)
+            }
+        }
         Feed(
             book = bookNow.title,
             id = book.id,
@@ -1443,19 +1491,15 @@ fun ReadScreen(
             titleOf = { i -> chapters.getOrNull(i)?.title ?: "" },
             linesOf = { i ->
                 cache[i] ?: run {
-                    val c = chapters.getOrNull(i)
-                    val text = if (c == null) "" else
-                        t.substring(c.start.coerceIn(0, t.length), c.end.coerceIn(0, t.length))
-                    val ls = if (text.isBlank()) emptyList() else
-                        withContext(Dispatchers.Default) {
-                            /* 单句改派和账都要跟着念的那条路走。 */
-                            val pins = cbMark.pins.filter { it.ch == i }.associate { it.at to it.who }
-                            val row = whoMap[i]
-                            Cast.plan(text, p, chunk).map { ln ->
-                                val got = pins[ln.srcStart] ?: row?.get(ln.srcStart) ?: return@map ln
-                                ln.copy(speaker = if (got == com.pagefold.reader.book.Lines.UNSURE) "" else got)
-                            }
-                        }
+                    val ls = withContext(Dispatchers.Default) { build(i) }
+                    if (cache.size > 6) cache.clear()
+                    cache[i] = ls
+                    ls
+                }
+            },
+            linesNow = { i ->
+                cache[i] ?: run {
+                    val ls = runCatching { build(i) }.getOrDefault(emptyList())
                     if (cache.size > 6) cache.clear()
                     cache[i] = ls
                     ls
@@ -1509,10 +1553,6 @@ fun ReadScreen(
     }
 
     /**
-     * 窗口坐标落在哪一块的哪个字上：块身份、全书偏移。
-     * 三页并排时各自的框不重叠，按框认块就够。
-     */
-    /**
      * 这一块此刻在窗口里的框。
      *
      * 滚动那一档按列表的当前位置现算：块自己的 `box` 是上一次布局回调记下的，
@@ -1542,19 +1582,13 @@ fun ReadScreen(
     /* 上一帧那个滚动还没跑完：这一帧不再发，免得几次 scrollBy 互相顶。 */
     val edgeBusy = remember { mutableStateOf(false) }
 
-    /*
-     * 手指落在哪一块的哪个字上。
+    /**
+     * 手指落在哪一块的哪个字上：块身份、全书偏移。
      *
      * 滚动那一档全部在列表自己的坐标系里算：可视范围用 [LazyListLayoutInfo]
      * 的 viewportStartOffset / viewportEndOffset，块的上下沿用 visibleItemsInfo.offset，
      * 手指的 y 只减一次 [listTop]。两边同一套，不会因为内边距差出几行。
-     */
-    /*
-     * 手指落在哪一块的哪个字上。
-     *
-     * 滚动那一档全部在列表自己的坐标系里算：可视范围用 viewportStartOffset /
-     * viewportEndOffset，块的上下沿用 visibleItemsInfo.offset，手指的 y 只减一次 [listTop]。
-     * 两边同一套，不会因为内边距差出几行。
+     * 三页并排时各自的框不重叠，按框认块就够。
      */
     fun hitAt(p: Offset): Pair<Long, Int>? {
         val li = list.layoutInfo
@@ -1590,7 +1624,7 @@ fun ReadScreen(
 
     /*
      * 手柄越过屏幕上下沿：滚一小步，端点落到屏幕最上／最下一行。
-     * 手指还在可视范围里就什么都不做 —— 那时端点由 [hitAt] 一对一跟着手指。
+     * 手指还在可视范围里就什么都不做，那时端点由 [hitAt] 一对一跟着手指。
      * 上一帧那个滚动还没跑完就不再发，免得几次 scrollBy 互相顶、看着一卡一卡。
      */
     fun edgeStep(which: Int, p: Offset) {
@@ -1645,7 +1679,7 @@ fun ReadScreen(
         }
     }
 
-    // 睡眠定时：每秒走一格，到点就停。暂停也照走 —— 它只认墙上那个时刻。
+    // 睡眠定时：每秒走一格，到点就停。暂停也照走，它只认墙上那个时刻。
     LaunchedEffect(Unit) {
         while (true) {
             sleepLeft = Sleep.leftSec()
@@ -1867,16 +1901,15 @@ fun ReadScreen(
     }
 
     /**
-     * 开口。fromStore = 从收听位置起（书库那张卡进来只认这一处）；
-     * 否则看眼睛与耳朵在不在同一处：在就续这一场，不在就从眼睛这一处起。
-     */
-    /**
      * 按中间那颗键开口。这一页里听到过哪一句就接着它，没有就从这一页第一个字起。
-     * 只看内存里那一条，不读存档 —— 重新进书不算「这一回听过」。
+     * 只看内存里那一条，不读存档，重新进书不算「这一回听过」。
      */
     fun startFromHere() {
         val a2 = atlas
-        val lh = lastHeard
+        /* 这一回没听过就从书架记下的听位置接着；它不在这一页才退到眼睛这一处。 */
+        val lh = lastHeard ?: if (earCh in chapters.indices && earOff >= 0) {
+            earCh to earOff
+        } else null
         if (a2 != null && lh != null && lh.first in chapters.indices && lh.second >= 0) {
             val base = a2.chStart.getOrElse(lh.first) { 0 }
             val abs = base + lh.second
@@ -1908,6 +1941,10 @@ fun ReadScreen(
         }
     }
 
+    /**
+     * 开口。fromStore = 从收听位置起（书库那张卡进来只认这一处）；
+     * 否则看眼睛与耳朵在不在同一处：在就续这一场，不在就从眼睛这一处起。
+     */
     fun startListen(fromStore: Boolean = false) {
         if (fromStore) {
             if (BookPlayer.holds(book.id)) {
@@ -2012,7 +2049,7 @@ fun ReadScreen(
     val chapterTitle = chapters.getOrNull(ch)?.title ?: book.title
     val leftCh = (chapters.size - ch - 1).coerceAtLeast(0)
 
-    // 这一段是不是「我这本书在念」。念的是别人的书，就别在自己身上画高亮 ——
+    // 这一段是不是「我这本书在念」。念的是别人的书，就别在自己身上画高亮：
     // 不然会出现「高亮在这一段，声音还是上一本」。
     val mine = BookPlayer.owns(book.id)
     val hlFrom by remember(ps.srcStart, ps.chapter, ps.total, atlas, mine) {
@@ -2109,6 +2146,7 @@ fun ReadScreen(
                 val cache = a?.let { at ->
                     remember(at, sig) { ChapterCache(at, bodyStyle, wpx, hpx, measurer, effNow.paraGap) }
                 }
+                cache?.sentOf = { k -> feed.linesNow?.invoke(k) }
                 cache?.let { c ->
                     /* 签子插在正文里，算出一章字就变，断行和页码跟着变，整块重排。 */
                     c.tags(
@@ -2227,7 +2265,7 @@ fun ReadScreen(
 
                         /*
                          * 念到哪就落到哪一页。相邻页走跟手那套滑动，方向按目标在左还是在右；
-                         * 隔了两页以上直接落过去 —— 屏上只铺前后各一页，滑动会露出空白。
+                         * 隔了两页以上直接落过去，屏上只铺前后各一页，滑动会露出空白。
                          */
                         LaunchedEffect(cache, a, book.id, alignTick) {
                             var last = -1 to -1
@@ -2276,7 +2314,7 @@ fun ReadScreen(
 
                         /*
                          * 落地：把存档那个字翻成第几页。第一帧就摆出这一页，然后才备前后。
-                         * 只认排版与翻法，页数增长不算 —— 否则会把自己重启掉、落位永远做不完。
+                         * 只认排版与翻法，页数增长不算，否则会把自己重启掉、落位永远做不完。
                          */
                         LaunchedEffect(cache, modeTick, chapters.size) {
                             if (chapters.isEmpty()) return@LaunchedEffect
@@ -2626,7 +2664,7 @@ fun ReadScreen(
                         }
 
                         /*
-                         * 念到哪就摆到哪儿。不在那一带才动，在就不动 —— 不认方向、不认手指，
+                         * 念到哪就摆到哪儿。不在那一带才动，在就不动，不认方向、不认手指，
                          * 往上往下拖出去，念到下一句都会被拉回来。
                          */
                         LaunchedEffect(list, a, book.id, alignTick) {
@@ -2974,7 +3012,7 @@ fun ReadScreen(
                     bookNow = bookNow.copy(castJson = json)
                     castVer++
                     // 音色变了，旧那段音频就不作数了：缓存键里带音色，天然分开。
-                    // 但正在放的那一段还是老音色 —— 得从这一句重新开口。
+                    // 但正在放的那一段还是老音色，得从这一句重新开口。
                     recue = true
                 },
                 onStyle = { narrator, style ->
@@ -3079,11 +3117,11 @@ private fun profileOf(app: App, book: BookMeta, s: Settings): CastProfile {
     val own = book.castJson.ifBlank { s.castJson }
     val cb = if (own.isNotBlank()) RuleCodec.fromJson(own) else null
     // 存下来的那个名字未必还在音色库里。
-    // 先看它在不在音色库里，不在就按开着的声源给一副，再不行留空 —— 空就是「未设置」。
+    // 先看它在不在音色库里，不在就按开着的声源给一副，再不行留空，空就是「未设置」。
     val pool = Catalog.ours(s.engines, app.box.custom())
     val narWant = cb?.narrator?.ifBlank { s.narratorVoice } ?: s.narratorVoice
     val diaWant = cb?.dialog?.ifBlank { s.defaultVoice } ?: s.defaultVoice
-    /* 引擎认谁：勾上的名单 + 角色自己的名字。词表里点掉的词不算 —— 那一格点的就是「别拿它认人」。 */
+    /* 引擎认谁：勾上的名单 + 角色自己的名字。词表里点掉的词不算，那一格点的就是「别拿它认人」。 */
     val off = cb?.off.orEmpty().toSet()
     val known = LinkedHashSet<String>()
     val canon = LinkedHashMap<String, String>()
@@ -3239,7 +3277,7 @@ private fun BlockText(
         val t = a.bParaTo.getOrElse(bi) { f }
         val c = if (f < a.pCh.size) a.pCh[f] else 0
         val title = if (f == a.pStartOf(c)) a.chTitle.getOrElse(c) { "" } else ""
-        /* 块是段区间，不是整章 —— 直接把这一块的段范围交给 Laid，别让它从章首排到章尾。 */
+        /* 块是段区间，不是整章，直接把这一块的段范围交给 Laid，别让它从章首排到章尾。 */
         Laid(a, c, style, tag, Color.Unspecified, f, t, title, paraGap).also { it.growAll() }
     }
     /* 块与块之间也是一条段界（一块正好收在段尾），底下补上同样的间距。 */
@@ -3438,11 +3476,7 @@ private fun TextBlock(
         onPiece(id, SelPiece(id, laid, from, bookFrom, bookTo, l, inWindow))
     }
 
-    /*
-     * 底色画在这一块自己的坐标系里：滚到哪儿都是对的。
-     * 选区优先，念着的时候才画朗读那一份 —— 两层叠在一起会看成两处选区。
-     */
-    /** 这一块要铺的底色，坐标是本块排版结果里的坐标。 */
+    /** 这一块要铺的底色，坐标是本块排版结果里的坐标。选区优先于朗读高亮。 */
     val inkLocal: () -> List<Pair<androidx.compose.ui.geometry.Rect, Color>> = {
         val io = inks
         val l = lay.v
@@ -3452,7 +3486,7 @@ private fun TextBlock(
             /*
              * 端点那一块用它自己记的块内下标，中间整块铺满。
              * 在不在选区里按块的先后认：[pieceOrder] 在两种翻法下都单调，
-             * 不经过原文位置换算 —— 那个换算在名字签与段间空行处会退回去，
+             * 不经过原文位置换算，那个换算在名字签与段间空行处会退回去，
              * 跨章选一段时中间的块就会被误判成「不在范围内」。
              */
             val me = pieceOrder(id)
@@ -3494,7 +3528,7 @@ private fun TextBlock(
 
     /*
      * 正在拖的那个球：手指此刻在窗口里的哪儿，哪一头。
-     * 存窗口坐标而不是块内坐标 —— 块会随内容滚动，块内坐标换算出来的位置会跟着漂。
+     * 存窗口坐标而不是块内坐标，块会随内容滚动，块内坐标换算出来的位置会跟着漂。
      */
     var heldWin by remember { mutableStateOf<Offset?>(null) }
     var hWhich by remember { mutableIntStateOf(0) }
@@ -3527,7 +3561,7 @@ private fun TextBlock(
     /*
      * 球的坐标和回调都走 rememberUpdatedState。
      * 拖动时坐标每帧在变，若拿它当 pointerInput 的 key，协程会被不停地重启，
-     * 手势刚开头就断 —— 表现就是「选过一次之后再拖就没反应」。
+     * 手势刚开头就断，表现就是「选过一次之后再拖就没反应」。
      */
     val dotPosNow by rememberUpdatedState(dotLocalPos)
     val capPosNow by rememberUpdatedState(capLocalPos)
@@ -3740,7 +3774,7 @@ class BookBar2 : TextToolbar {
 /**
  * 选区工具条：复制、从这里读。
  *
- * 贴的是书里靠前那一头那个字 —— 位置每一帧按那个字此刻在屏幕上的位置算，
+ * 贴的是书里靠前那一头那个字，位置每一帧按那个字此刻在屏幕上的位置算，
  * 正文滚它跟着滚；那一块滚出屏幕就被列表回收，取不到框，整条不画。
  *
  * @param pieces 块表。取不到就是那一块不在屏幕上
@@ -3786,7 +3820,7 @@ private fun SelBar(
         }
     }
     /*
-     * 框还没量出来时宽高是零，那时算出来的位置是左上角 —— 拿它摆一次就是「闪一下」。
+     * 框还没量出来时宽高是零，那时算出来的位置是左上角，拿它摆一次就是「闪一下」。
      * 这一帧不画，等块报了真框再说。
      */
     val ready = pc != null && box != null && box.width > 0f && box.height > 0f
@@ -4062,14 +4096,10 @@ private fun BookSetSheet(
                 // ── 驿传 ──────────────────────────────
                 // 分组名与顺序同定音那一块一样。
                 Group("驿传")
-                Row2("按段落断语气", null) {
+                Row2("按句断语气", null) {
                     Pill(settings.cue) { app.field.edit { c -> c.copy(cue = it) } }
                 }
-                TuneRow("leadChars", eff, ::tune)
-                Row2("先念第一行就出声", "起播只合第一行，不等整块") {
-                    Pill(eff.headFirst) { v -> tune("headFirst", if (v) 1 else 0) }
-                }
-                TuneRow("prefetchChars", eff, ::tune)
+                TuneRow("playSentences", eff, ::tune)
                 TuneRow("gapMs", eff, ::tune)
 
                 Group("预缓存")
@@ -4142,7 +4172,7 @@ private fun BookSetSheet(
                 Btn(
                     "这一本全照默认",
                     {
-                        // 「全照默认」抄一份此刻定音里那套，不是清空 —— 清空就落回全局。
+                        // 「全照默认」抄一份此刻定音里那套，不是清空，清空就落回全局。
                         val snap = com.pagefold.reader.field.Tune.snapshot(settings)
                         tuneJson = snap
                         onTune(snap)
@@ -4541,7 +4571,7 @@ private fun Desk(
 ) {
     val s = LocalSkin.current
     val total = pageCount.coerceAtLeast(1)
-    // 手指按在进度条上的时候，页码跟着手指走 —— 松手之前就知道会跳到哪儿。
+    // 手指按在进度条上的时候，页码跟着手指走，松手之前就知道会跳到哪儿。
     var seekAt by remember { mutableStateOf<Float?>(null) }
     val shownPage = seekAt?.let { ((it * (total - 1)).roundToInt() + 1).coerceIn(1, total) }
         ?: (page + 1).coerceIn(1, total)
@@ -4552,7 +4582,7 @@ private fun Desk(
             Modifier.fillMaxWidth()
                 .navigationBarsPadding()
                 .background(s.ground, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                // 导航条收起来以后，底下没有任何东西挡着了 —— 再留一指宽，
+                // 导航条收起来以后，底下没有任何东西挡着了，再留一指宽，
                 // 免得最下面那颗按钮贴着屏幕边缘。
                 .padding(bottom = 8.dp)
         ) {
@@ -4597,7 +4627,7 @@ private fun Desk(
 
             Box(Modifier.padding(horizontal = 8.dp)) {
                 // 这一章只有一页的时候，条子照样画（它说明「到头了」），
-                // 但不接手势 —— 拖也拖不动，不如让它安安静静摊在那儿。
+                // 但不接手势，拖也拖不动，不如让它安安静静摊在那儿。
                 PageSeek(
                     progress = progress,
                     onSeek = onSeek,
@@ -4662,7 +4692,7 @@ private fun Desk(
                 Tap(rateText(rate), onRate, on = rate != 100)
                 Spacer(Modifier.width(8.dp))
                 Tap(if (stopChapters > 0) "听 $stopChapters 章" else "一直听", onStopPick, on = stopChapters > 0)
-                // 没在念的时候不摆「不听了」—— 一颗永远按不动的按钮只是噪音。
+                // 没在念的时候不摆「不听了」，一颗永远按不动的按钮只是噪音。
                 if (hasSession) {
                     Spacer(Modifier.width(8.dp))
                     Tap("不听了", onQuit)
@@ -4726,7 +4756,7 @@ private fun RatePanel(rate: Int, onPick: (Int) -> Unit) {
     val speeds = com.pagefold.reader.field.Caps.SPEEDS
     /* 拖动中只改这一处数字，抬手才交出去：每帧 setRate 会连带着落盘、刷通知。 */
     var live by remember { mutableFloatStateOf(rate / 100f) }
-    val now = (live * 10).roundToInt() * 10
+    val now = (live * 100).roundToInt()
 
     /* 点七档：滑块跟着滑过去，面板留着，还能接着细调。 */
     FlowChips(speeds.map { it to com.pagefold.reader.field.Caps.speedText(it) }, now) { v ->
@@ -4736,7 +4766,7 @@ private fun RatePanel(rate: Int, onPick: (Int) -> Unit) {
 
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-        T("拖动细调，每格 0.1", size = 11, color = s.inkFaint, modifier = Modifier.weight(1f))
+        T("拖动细调，每格 0.05", size = 11, color = s.inkFaint, modifier = Modifier.weight(1f))
         T(
             com.pagefold.reader.field.Caps.speedText(now),
             size = 20,
@@ -4748,11 +4778,15 @@ private fun RatePanel(rate: Int, onPick: (Int) -> Unit) {
         T("0.5", size = 10, color = s.inkFaint)
         Slider(
             value = live.coerceIn(0.5f, 3f),
-            /* 拖的时候就按 0.1 归整：手感是格子的，不会滑出 1.37 这种数。 */
-            onValueChange = { live = ((it * 10).roundToInt() / 10f).coerceIn(0.5f, 3f) },
+            /*
+             * 格距 0.05：0.75 与 1.25 在 0.1 的网格上差半格，够不到。
+             * 细到 0.05 之后两边都在格上，0.1 的整格照落。
+             */
+            onValueChange = { live = ((it * 20).roundToInt() / 20f).coerceIn(0.5f, 3f) },
             /* 抬手才落到播放器。面板不关，想再调接着拖。 */
-            onValueChangeFinished = { onPick((live * 10).roundToInt() * 10) },
+            onValueChangeFinished = { onPick((live * 100).roundToInt()) },
             valueRange = 0.5f..3f,
+            steps = 49,
             colors = SliderDefaults.colors(
                 thumbColor = s.flame,
                 activeTrackColor = s.flame,
@@ -4862,7 +4896,7 @@ private fun BigPause(playing: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** 一条拖到底的进度条。做法跟定音里的滑杆（Ruler）一致：整条都能按 —— 横着推接手。 */
+/** 一条拖到底的进度条。做法跟定音里的滑杆（Ruler）一致：整条都能按，横着推接手。 */
 @Composable
 private fun PageSeek(
     progress: Float,

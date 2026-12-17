@@ -74,7 +74,7 @@ internal fun PersonSheet2(
     onVoice: (String) -> Unit,
     onStyle: (String) -> Unit,
     onPin: (List<Quote>, String) -> Unit,
-    /** 删掉这个人。组里的人先拿出来再用这个 —— 单人纸只删一个。 */
+    /** 删掉这个人。组里的人先拿出来再用这个，单人纸只删一个。 */
     onDelete: () -> Unit,
     onClose: () -> Unit,
     /** 纸的标题。空 = 用这个名字。组里的成员打开时写他自己的名字。 */
@@ -83,7 +83,7 @@ internal fun PersonSheet2(
     deleteText: String = "删除这个角色",
     /** 确认那句问什么。空 = 按 [deleteText] 推。 */
     confirmTitle: String = "",
-    /** 能不能在这儿换音色。组里的人不换 —— 他跟着这一组走。 */
+    /** 能不能在这儿换音色。组里的人不换，他跟着这一组走。 */
     canPick: Boolean = true,
 ) {
     val s = LocalSkin.current
@@ -382,10 +382,6 @@ private object ChapterNos {
     }
 }
 
-/* 整本的章号算一次就够，列表每帧都问，别每帧都走一遍正则。 */
-private var nosKey: List<Chapter>? = null
-private var nosVal: IntArray = IntArray(0)
-
 /** 「挑一个人」。名单 = 这本书里数出来的所有人（[rowsOf]），不是「已经配过音色的角色表」。 */
 @Composable
 internal fun PickWho(
@@ -523,7 +519,7 @@ internal fun LedgerSheet(
             T("从书里进来才有这一页。", size = 11, color = s.inkFaint)
             return@Paper
         }
-        /* 翻章：两条路都给。一是左右那两颗；二是左右划 —— 一段一段往下看的人，手指不会去够角上那两颗小按钮。 */
+        /* 翻章：两条路都给。一是左右那两颗；二是左右划，一段一段往下看的人，手指不会去够角上那两颗小按钮。 */
         Row(
             Modifier.fillMaxWidth()
                 .pointerInput(chapters.size) {
@@ -623,7 +619,7 @@ private fun profOf(app: App, bookId: String): CastProfile {
     val cb = RuleCodec.fromJson(bm?.castJson.orEmpty().ifBlank { st.castJson })
     val known = LinkedHashSet<String>()
     val canon = LinkedHashMap<String, String>()
-    /* 词表里点掉的词不参与认人 —— 那一格点的就是「别拿它当人名」。 */
+    /* 词表里点掉的词不参与认人，那一格点的就是「别拿它当人名」。 */
     val off = cb.off.toSet()
     cb.pool.filter { it.on }.forEach { n ->
         if (n.name in off) return@forEach
@@ -732,7 +728,7 @@ internal fun App.countsRead(bookId: String, name: String, done: (Int) -> Unit) {
                 val raw = shelf.read(bookId).orEmpty()
                 if (raw.isBlank()) return@runCatching 0
                 val chs = com.pagefold.reader.book.Chapters.of(this@countsRead, bm, raw)
-                /* 补扫走整本重扫那条路，得先有它认的人 —— 手写的这个也算进去。 */
+                /* 补扫走整本重扫那条路，得先有它认的人，手写的这个也算进去。 */
                 val cb0 = RuleCodec.fromJson(bm.castJson.ifBlank { field.now.castJson })
                 /* 加回来的人从删人记录里摘掉。 */
                 val cb = cb0.copy(

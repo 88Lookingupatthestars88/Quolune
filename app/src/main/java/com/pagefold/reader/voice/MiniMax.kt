@@ -16,12 +16,13 @@ object MiniMax {
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
-    /** 我们自己的调门词 → 这家的 emotion 枚举。认不出就不传（让它按文本自己判）。 */
+    /** 本应用的调门词 → 这家的 emotion 枚举。认不出就不传（让它按文本自己判）。 */
     private fun emotionOf(style: String): String? = when (style.trim()) {
         "愤怒", "生气" -> "angry"
         "悲伤", "难过" -> "sad"
