@@ -10,6 +10,12 @@ Quolune 是一款中国古风界面风格的安卓中文听书应用，完全免
 
 **[直接下载 Android APK](https://github.com/88Lookingupatthestars88/Quolune/releases/latest)** · [查看所有版本](https://github.com/88Lookingupatthestars88/Quolune/releases) · [报告问题](https://github.com/88Lookingupatthestars88/Quolune/issues)
 
+## 星标历史
+
+图表展示项目获得 GitHub Star 的变化趋势。
+
+[![Quolune 星标历史](https://api.star-history.com/svg?repos=88Lookingupatthestars88/Quolune&type=date)](https://www.star-history.com/#88Lookingupatthestars88/Quolune&Date)
+
 ## 为什么值得试试
 
 - **角色自动识别**：内置角色识别算法，可以从中文书籍中找出角色，并分析旁白和不同人物的对白。
@@ -24,16 +30,16 @@ Quolune 是一款中国古风界面风格的安卓中文听书应用，完全免
 ## 看看它是什么样
 
 <p>
-  <img src="docs/images/library.jpg" width="49%" alt="Quolune 专属书库">
-  <img src="docs/images/reading.jpg" width="49%" alt="Quolune 阅读与朗读控制">
+  <a href="docs/images/library.jpg"><img src="docs/images/library.jpg" width="49%" alt="Quolune 专属书库（点击查看大图）"></a>
+  <a href="docs/images/reading.jpg"><img src="docs/images/reading.jpg" width="49%" alt="Quolune 阅读与朗读控制（点击查看大图）"></a>
 </p>
 
 <p>
-  <img src="docs/images/casting.jpg" width="49%" alt="Quolune 角色识别与分派">
-  <img src="docs/images/voice-tuning.jpg" width="49%" alt="Quolune 音色试听与定音">
+  <a href="docs/images/casting.jpg"><img src="docs/images/casting.jpg" width="49%" alt="Quolune 角色识别与分派（点击查看大图）"></a>
+  <a href="docs/images/voice-tuning.jpg"><img src="docs/images/voice-tuning.jpg" width="49%" alt="Quolune 音色试听与定音（点击查看大图）"></a>
 </p>
 
-派角页面会列出识别出的角色；阅读时可以逐句指定说话人，也可以交给已配置的 AI 服务继续分配。朗读控制支持切章、切句、语速调整、定时关闭和连续朗读。
+截图已裁去手机状态栏与系统导航栏；点击图片可打开大图。派角页面会列出识别出的角色；阅读时可以逐句指定说话人，也可以交给已配置的 AI 服务继续分配。朗读控制支持切章、切句、语速调整、定时关闭和连续朗读。
 
 ## 快速开始
 
