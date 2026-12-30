@@ -645,7 +645,7 @@ Card {
 Column(Modifier.padding(vertical = 12.dp)) {
 Text(
 "把 Quolune 作为手机的朗读引擎",
-fontSize = 14.sp, color = skin.ink, fontFamily = skin.titleFont
+fontSize = 15.sp, color = skin.ink, fontFamily = skin.titleFont
 )
 Spacer(Modifier.height(10.dp))
 Btn(
@@ -981,7 +981,7 @@ private fun Label(name: String, right: String? = null) {
     ) {
         Text(name, fontSize = 13.sp, color = s.ink, fontWeight = FontWeight.Medium, letterSpacing = 0.5.sp)
         Spacer(Modifier.weight(1f))
-        if (!right.isNullOrBlank()) Text(right, fontSize = 10.sp, color = s.inkFaint)
+        if (!right.isNullOrBlank()) Text(right, fontSize = 11.sp, color = s.inkFaint)
     }
 }
 
@@ -1018,21 +1018,32 @@ private fun CardVoice(
 ) {
     val tag = kindTag(v, engines)
     val s = LocalSkin.current
+    val cardShape = RoundedCornerShape(s.rCard)
+    val cardSurface = when (s.mat) {
+        com.pagefold.reader.kit.Mat.GLASS ->
+            if (on) s.panelLift else s.surface
+        com.pagefold.reader.kit.Mat.FROST ->
+            if (on) s.panelLift else s.panel
+        com.pagefold.reader.kit.Mat.HUD ->
+            if (on) s.panelLift else s.panel
+        com.pagefold.reader.kit.Mat.PAPER ->
+            if (on) s.panelLift else s.panel
+    }
     Column(
         Modifier.fillMaxSize()
             .padding(horizontal = 4.dp)
-            .clip(RoundedCornerShape(s.rCard))
-            .background(if (on) s.flame.copy(alpha = 0.07f) else s.surface)
+            .clip(cardShape)
+            .background(cardSurface)
             .border(
                 if (on) 1.2.dp else 1.dp,
-                if (on) s.flame.copy(alpha = 0.55f) else s.hairSoft,
-                RoundedCornerShape(s.rCard)
+                if (on) s.flame.copy(alpha = 0.68f) else s.hairSoft,
+                cardShape
             )
             .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                v.title(), fontSize = 23.sp,
+                v.title(), fontSize = 22.sp,
                 color = if (on) s.flame else s.ink,
                 fontWeight = FontWeight.Medium, fontFamily = s.titleFont,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1042,9 +1053,9 @@ private fun CardVoice(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (v.gender == "f") "女" else "男",
-                    fontSize = 10.sp, color = s.inkFaint,
+                    fontSize = 11.sp, color = s.inkFaint,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(s.rChip))
                         .background(s.inkFaint.copy(alpha = 0.09f))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 )
@@ -1053,10 +1064,10 @@ private fun CardVoice(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     tag,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = if (tag == "造") s.warn else s.inkDim,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(s.rChip))
                         .background(s.inkFaint.copy(alpha = 0.09f))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 )
@@ -1065,7 +1076,7 @@ private fun CardVoice(
             /* 右上角永远是家名，不写「在用」。 */
             Text(
                 nameOf(v.engine, engines),
-                fontSize = 10.sp, color = s.inkFaint
+                fontSize = 11.sp, color = s.inkFaint
             )
         }
         Spacer(Modifier.height(7.dp))
@@ -1085,7 +1096,7 @@ private fun CardVoice(
             // 试听是一颗按钮，不是两个灰字。一行字摆在那儿，没人知道能按。
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(s.rChip))
                     .background(if (playing) s.flame else s.flameGhost)
                     .tap { if (!loading) onSay() }
                     .padding(horizontal = 11.dp, vertical = 5.dp),
@@ -1097,7 +1108,7 @@ private fun CardVoice(
                         playing -> "■"
                         else -> "▶"
                     },
-                    fontSize = 7.sp,
+                    fontSize = 11.sp,
                     color = if (playing) s.ground else s.flame,
                 )
                 Spacer(Modifier.width(6.dp))
@@ -1117,7 +1128,7 @@ private fun CardVoice(
                 fontSize = 11.sp,
                 color = s.inkFaint,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(s.rChip))
                     .tap { onTune() }
                     .padding(horizontal = 7.dp, vertical = 4.dp)
             )
@@ -1126,7 +1137,7 @@ private fun CardVoice(
                     "改用这副",
                     fontSize = 11.sp, color = s.inkFaint,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(s.rChip))
                         .tap { onUse() }
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
@@ -1166,9 +1177,9 @@ private fun VoiceRow(
     ) {
         if (tick) {
             Box(
-                Modifier.padding(end = 10.dp).size(16.dp).clip(RoundedCornerShape(4.dp))
+                Modifier.padding(end = 10.dp).size(16.dp).clip(RoundedCornerShape(s.rChip))
                     .background(if (checked) s.flame else Color.Transparent)
-                    .border(1.dp, if (checked) s.flame else s.hairSoft, RoundedCornerShape(4.dp)),
+                    .border(1.dp, if (checked) s.flame else s.hairSoft, RoundedCornerShape(s.rChip)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (checked) Text("✓", fontSize = 10.sp, color = s.onFlame)
@@ -1177,32 +1188,32 @@ private fun VoiceRow(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    v.title(), fontSize = 14.sp,
+                    v.title(), fontSize = 15.sp,
                     color = if (on) s.flame else s.ink,
                     fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 if (v.gender == "f" || v.gender == "m") {
                     Spacer(Modifier.width(5.dp))
-                    Text(if (v.gender == "f") "女" else "男", fontSize = 9.sp, color = s.inkFaint)
+                    Text(if (v.gender == "f") "女" else "男", fontSize = 11.sp, color = s.inkFaint)
                 }
                 if (tag.isNotEmpty()) {
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        tag, fontSize = 9.sp,
+                        tag, fontSize = 11.sp,
                         color = if (tag == "造") s.warn else s.inkFaint
                     )
                 }
                 if (on) {
                     Spacer(Modifier.width(6.dp))
-                    Text("在用", fontSize = 9.sp, color = s.flame)
+                    Text("在用", fontSize = 11.sp, color = s.flame)
                 }
             }
             val sub = v.desc
             if (sub.isNotBlank()) {
                 Spacer(Modifier.height(1.dp))
                 Text(
-                    sub, fontSize = 10.sp, color = s.inkFaint,
+                    sub, fontSize = 11.sp, color = s.inkFaint,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1222,7 +1233,7 @@ private fun VoiceRow(
                     playing -> "■"
                     else -> "▶"
                 },
-                fontSize = 9.sp, color = if (playing) s.flame else s.inkDim,
+                fontSize = 11.sp, color = if (playing) s.flame else s.inkDim,
                 textAlign = TextAlign.Center
             )
         }
@@ -1230,7 +1241,7 @@ private fun VoiceRow(
             "调",
             fontSize = 11.sp, color = s.inkFaint,
             modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(s.rChip))
                 .tap { onTune() }
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         )
@@ -1240,7 +1251,7 @@ private fun VoiceRow(
                 "编辑",
                 fontSize = 11.sp, color = s.inkFaint,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(s.rChip))
                     .tap { onEdit() }
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             )
@@ -1384,9 +1395,9 @@ private fun EditVoice(
                 if (!asking) {
                     Text(
                         "删掉这副",
-                        fontSize = 12.sp, color = skin.bad,
+                        fontSize = 13.sp, color = skin.bad,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(skin.rChip))
                             .tap { asking = true }
                             .padding(horizontal = 2.dp, vertical = 6.dp)
                     )
@@ -1456,12 +1467,12 @@ private fun NewVoice(
                     val on = gender == k
                     Box(
                         Modifier.weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(skin.rChip))
                             .background(if (on) skin.flame else skin.surface)
                             .border(
                                 1.dp,
                                 if (on) Color.Transparent else skin.hairSoft,
-                                RoundedCornerShape(9.dp)
+                                RoundedCornerShape(skin.rChip)
                             )
                             .tap { gender = k }
                             .padding(vertical = 11.dp),
@@ -1550,9 +1561,9 @@ private fun Field(
     val s = LocalSkin.current
     Box(
         Modifier.fillMaxWidth().heightIn(min = minHeight)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(RoundedCornerShape(s.rChip))
             .background(s.ground)
-            .border(1.dp, s.hairSoft, RoundedCornerShape(9.dp))
+            .border(1.dp, s.hairSoft, RoundedCornerShape(s.rChip))
             .padding(horizontal = 12.dp, vertical = 11.dp)
     ) {
         if (value.isEmpty()) {
@@ -1595,6 +1606,7 @@ internal fun modelOf(v: Voice, engines: List<com.pagefold.reader.field.EngineCfg
 *
 * @param knobs 这一副能调哪几样，由它所属的协议和模型决定
 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun TuneRows(
     knobs: List<com.pagefold.reader.field.Knob>,
@@ -1611,32 +1623,41 @@ internal fun TuneRows(
             modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
         val custom = draft.mood.isNotBlank() && draft.mood !in STYLES
         var write by remember { mutableStateOf(custom) }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             PickChip("跟随全局", draft.mood.isBlank(), {
                 write = false
                 onChange(draft.copy(mood = ""))
-            }, Modifier.padding(end = 6.dp))
+            })
             STYLES.forEach { st ->
                 PickChip(st, draft.mood == st, {
                     write = false
                     onChange(draft.copy(mood = if (draft.mood == st) "" else st))
-                }, Modifier.padding(end = 6.dp))
+                })
             }
-            // 六个档不够用的时候自己写一句。这一格一直在这里，不藏在别处。
+            /* 六个档不够用的时候自己写一句。这一格一直在这里，不藏在别处。 */
             PickChip("自己写", write && custom, {
                 write = true
                 if (draft.mood in STYLES) onChange(draft.copy(mood = ""))
-            }, Modifier.padding(end = 6.dp))
+            })
         }
         if (write) {
-            Spacer(Modifier.height(8.dp))
-            Field(
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "自定义语气",
+                fontSize = Sz.micro.sp,
+                color = s.inkFaint,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            com.pagefold.reader.kit.Field(
                 value = if (custom) draft.mood else "",
                 onChange = { onChange(draft.copy(mood = it.take(40))) },
-                placeholder = "一句话，越具体越像人。比如：低哑，像刚抽完烟",
+                placeholder = "写一句希望它怎么念，例如：语气轻柔，像在讲睡前故事",
+                singleLine = false,
+                maxLines = 3,
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -1914,7 +1935,7 @@ private fun VoiceTuneSheet(
             if (knobs.isEmpty()) {
                 Text(
                     com.pagefold.reader.field.Caps.why(proto, model, v.kind),
-                    fontSize = 12.sp, color = skin.inkDim, lineHeight = 19.sp,
+                    fontSize = 13.sp, color = skin.inkDim, lineHeight = 19.sp,
                 )
             } else {
                 TuneRows(knobs, proto, model, cur) { cur = it }

@@ -85,7 +85,7 @@ fun Dock(tab: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         label,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = if (on) s.flame else s.inkFaint,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1

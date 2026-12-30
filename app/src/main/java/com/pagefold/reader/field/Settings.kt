@@ -117,6 +117,12 @@ data class Settings(
     val aiVoices: String = "",
     /** 派角里那一串音色的展开状态。默认展开；收起来之后下次进来还是收着。 */
     val aiVoiceOpen: Boolean = true,
+
+    // ── 导出 ──
+    /** 上一次选的导出文件夹，SAF 的 tree uri。空 = 还没选过。 */
+    val exportTree: String = "",
+    /** 那个文件夹给人看的名。 */
+    val exportDir: String = "",
 ) {
     val turn: TurnMode get() = runCatching { TurnMode.valueOf(turnMode) }.getOrDefault(TurnMode.FLIP)
     val engineKind: EngineKind get() = runCatching { EngineKind.valueOf(engine) }.getOrDefault(EngineKind.MIMO)

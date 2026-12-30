@@ -277,7 +277,7 @@ internal fun LegalSheet(doc: Legal.Doc, onBack: () -> Unit, onOpen: (Legal.Doc) 
                 if (head.isNotEmpty()) {
                     Text(
                         head,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         color = skin.ink,
                         fontFamily = skin.titleFont,
                         fontWeight = FontWeight.Medium,

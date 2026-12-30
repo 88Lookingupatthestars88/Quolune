@@ -675,11 +675,11 @@ private fun TuneScreen(
                     Quiet {
                         Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("合成的段落留多久", fontSize = 14.sp, color = LocalSkin.current.ink)
+                                Text("合成的段落留多久", fontSize = 15.sp, color = LocalSkin.current.ink)
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     if (s.audioKeep <= 0) "一直留" else "${s.audioKeep} 天",
-                                    fontSize = 12.sp, color = LocalSkin.current.flame,
+                                    fontSize = 13.sp, color = LocalSkin.current.flame,
                                 )
                             }
                             Spacer(Modifier.height(10.dp))
@@ -701,7 +701,7 @@ private fun TuneScreen(
                             Text(
                                 if (s.audioKeep <= 0) "一直留着，不清。"
                                 else "过了 ${s.audioKeep} 天，下次打开应用时清。",
-                                fontSize = 10.sp, color = LocalSkin.current.inkFaint
+                                fontSize = 11.sp, color = LocalSkin.current.inkFaint
                             )
                             Spacer(Modifier.height(6.dp))
                         }
@@ -787,7 +787,7 @@ private fun TuneScreen(
                             Column(Modifier.padding(vertical = 8.dp)) {
                                 Text(
                                     crashTxt,
-                                    fontSize = 10.sp, color = skin.inkDim, lineHeight = 15.sp,
+                                    fontSize = 11.sp, color = skin.inkDim, lineHeight = 15.sp,
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -965,10 +965,10 @@ Row(
 Modifier.fillMaxWidth().padding(start = Sz.gutter, end = Sz.gutter, top = 14.dp, bottom = 8.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
-Text(name, fontSize = 12.sp, color = s.inkDim, fontWeight = FontWeight.Medium)
+Text(name, fontSize = 13.sp, color = s.inkDim, fontWeight = FontWeight.Medium)
 if (note != null) {
 Spacer(Modifier.weight(1f))
-Text(note, fontSize = 10.sp, color = s.inkFaint)
+Text(note, fontSize = 11.sp, color = s.inkFaint)
 }
 }
 }
@@ -1012,7 +1012,7 @@ Box(Modifier.size(5.dp).clip(CircleShape).background(s.flame))
 Spacer(Modifier.width(5.dp))
 }
 Text(
-t.label, fontSize = 12.sp,
+t.label, fontSize = 13.sp,
 color = if (on) s.flame else s.inkDim,
 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
 maxLines = 1
@@ -1103,7 +1103,7 @@ private fun BgSheet(
                     )
                     Text(
                         "跟主题走",
-                        fontSize = 12.sp, color = skin.inkFaint,
+                        fontSize = 13.sp, color = skin.inkFaint,
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
@@ -1170,7 +1170,7 @@ private fun BgEditorScreen(page: String, s: Settings, app: App, onBack: () -> Un
                 Text("不要了", fontSize = 13.sp, color = Color.White)
             }
             Spacer(Modifier.weight(1f))
-            Text("${Pages.name(page)}的底子", fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f))
+            Text("${Pages.name(page)}的底子", fontSize = 13.sp, color = Color.White.copy(alpha = 0.75f))
         }
 
         Column(
@@ -1371,13 +1371,13 @@ private fun VoiceBlock(
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    e.name, fontSize = 14.sp,
+                    e.name, fontSize = 15.sp,
                     color = if (e.on) s.ink else s.inkDim,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    verdict ?: note, fontSize = 10.sp,
+                    verdict ?: note, fontSize = 11.sp,
                     /* 三种颜色，三种意思：平时是灰的，测试中是淡的，念不出来才是红的。 */
                     color = when {
                         verdict == null -> s.inkFaint
@@ -1606,7 +1606,7 @@ private fun ChatBlock(
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    e.name, fontSize = 14.sp,
+                    e.name, fontSize = 15.sp,
                     color = if (e.on) s.ink else s.inkDim,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
@@ -1620,7 +1620,7 @@ private fun ChatBlock(
                         (e.model ?: "").isBlank() -> "没挑模型"
                         else -> (e.model ?: "").take(30)
                     },
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = if (v == null) s.inkFaint else if (v.ok) s.flame else s.bad,
                     maxLines = if (v == null) 1 else 2,
                 )
@@ -1694,7 +1694,7 @@ private fun ChatBlock(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "没取到就自己填，一样能用",
-                        fontSize = 10.sp, color = s.inkFaint,
+                        fontSize = 11.sp, color = s.inkFaint,
                     )
                 }
             }
@@ -1794,13 +1794,13 @@ private fun InlineField(
         Text(label, fontSize = 11.sp, color = s.inkFaint, modifier = Modifier.width(58.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) {
-                Text(hint, fontSize = 12.sp, color = s.inkFaint.copy(alpha = 0.6f), maxLines = 1)
+                Text(hint, fontSize = 13.sp, color = s.inkFaint.copy(alpha = 0.6f), maxLines = 1)
             }
             BasicTextField(
                 value = value,
                 onValueChange = if (sanitize == null) onChange else { v -> onChange(sanitize(v)) },
                 singleLine = true,
-                textStyle = TextStyle(color = s.ink, fontSize = 12.sp),
+                textStyle = TextStyle(color = s.ink, fontSize = 13.sp),
                 visualTransformation = if (secret && !open) {
                     PasswordVisualTransformation('\u25CF')
                 } else VisualTransformation.None,
@@ -1841,7 +1841,7 @@ private fun VaultRow(name: String, amount: String, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(name, fontSize = 14.sp, color = s.ink, fontWeight = FontWeight.Medium)
+                Text(name, fontSize = 15.sp, color = s.ink, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.weight(1f))
                 Text(amount, fontSize = 11.sp, color = s.inkDim)
             }
@@ -1912,7 +1912,7 @@ internal fun NavLine(title: String, sub: String, onClick: () -> Unit) {
             Text(title, fontSize = 15.sp, color = s.ink)
             if (sub.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
-                Text(sub, fontSize = 10.sp, color = s.inkFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, fontSize = 11.sp, color = s.inkFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Text("›", fontSize = 16.sp, color = s.inkFaint)
@@ -1996,7 +1996,7 @@ private fun AiAskField(s: Settings) {
         ) {
             Text(
                 text,
-                fontSize = 12.sp, color = skin.inkDim, lineHeight = 19.sp,
+                fontSize = 13.sp, color = skin.inkDim, lineHeight = 19.sp,
                 /* 收起时露七行，够看出这一段在讲什么。 */
                 maxLines = if (open) Int.MAX_VALUE else 7,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -2036,7 +2036,7 @@ internal fun Pill(on: Boolean, onChange: (Boolean) -> Unit) {
 internal fun Bare(text: String) {
     val s = LocalSkin.current
     Text(
-        text, fontSize = 10.sp, color = s.inkFaint,
+        text, fontSize = 11.sp, color = s.inkFaint,
         letterSpacing = 1.5.sp,
         modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
     )
@@ -2084,13 +2084,13 @@ private fun LocalPick(
         Column(Modifier.fillMaxWidth()) {
             if (hint != null) {
                 Text(
-                    hint, fontSize = 12.sp, color = s.inkDim, lineHeight = 19.sp,
+                    hint, fontSize = 13.sp, color = s.inkDim, lineHeight = 19.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             } else {
                 groups.forEach { (eng, list) ->
                     Text(
-                        eng.label, fontSize = 10.sp, color = s.inkFaint,
+                        eng.label, fontSize = 11.sp, color = s.inkFaint,
                         letterSpacing = 1.5.sp,
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp)
                     )
@@ -2114,7 +2114,7 @@ private fun LocalPick(
                             }
                             Spacer(Modifier.width(11.dp))
                             Text(
-                                v.name, fontSize = 14.sp,
+                                v.name, fontSize = 15.sp,
                                 color = if (on) s.ink else s.inkDim,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -2122,7 +2122,7 @@ private fun LocalPick(
                             if (v.desc.isNotBlank()) {
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    v.desc, fontSize = 10.sp, color = s.inkFaint,
+                                    v.desc, fontSize = 11.sp, color = s.inkFaint,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -2185,7 +2185,7 @@ internal fun Toast(msg: String, onDone: () -> Unit) {
                 .border(1.dp, s.hair, RoundedCornerShape(14.dp))
                 .padding(horizontal = 16.dp, vertical = 11.dp)
         ) {
-            Text(msg, fontSize = 12.sp, color = s.ink)
+            Text(msg, fontSize = 13.sp, color = s.ink)
         }
     }
 }

@@ -7,6 +7,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +61,7 @@ import kotlinx.coroutines.withContext
 import com.pagefold.reader.kit.LocalListRoom
 
 /** 试听。只有单句：挑一副音色、写一句话、点试听。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PreviewScreen(
     s: Settings,
@@ -185,14 +188,15 @@ fun PreviewScreen(
                 ) {
                     items(ordered, key = { it.id }) { v ->
                         val on = v.id == pick?.id
+                        val shape = RoundedCornerShape(skin.rChip)
                         Column(
                             Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (on) skin.flame.copy(alpha = 0.10f) else skin.surface)
+                                .clip(shape)
+                                .background(if (on) skin.accentSoft else skin.surfaceHi)
                                 .border(
                                     1.dp,
-                                    if (on) skin.flame else skin.hairSoft,
-                                    RoundedCornerShape(10.dp)
+                                    if (on) skin.flame.copy(alpha = 0.72f) else skin.hairSoft,
+                                    shape
                                 )
                                 .tap { pick = v }
                                 .padding(horizontal = 13.dp, vertical = 9.dp)
@@ -204,7 +208,7 @@ fun PreviewScreen(
                             if (v.desc.isNotBlank()) {
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    v.desc, fontSize = 9.sp,
+                                    v.desc, fontSize = 11.sp,
                                     color = if (on) skin.flame.copy(alpha = 0.7f) else skin.inkFaint,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.width(96.dp)
@@ -236,46 +240,71 @@ fun PreviewScreen(
             item { BlockLabel("情绪") }
             item {
                 Column(Modifier.padding(horizontal = Sz.gutter)) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(STYLES) { st ->
-                            val on = st == style
+                    val customMood = style !in STYLES
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        (STYLES + "自定义").forEach { st ->
+                            val customOption = st == "自定义"
+                            val selected = if (customOption) customMood else style == st
+                            val shape = RoundedCornerShape(skin.rChip)
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (on) skin.flame else skin.surface)
+                                    .clip(shape)
+                                    .background(if (selected) skin.flame else skin.surfaceHi)
                                     .border(
                                         1.dp,
-                                        if (on) Color.Transparent else skin.hairSoft,
-                                        RoundedCornerShape(9.dp)
+                                        if (selected) Color.Transparent else skin.hairSoft,
+                                        shape,
                                     )
-                                    .tap { style = st }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .tap {
+                                        style = if (customOption) {
+                                            if (customMood) style else ""
+                                        } else {
+                                            st
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 11.dp),
                             ) {
                                 Text(
-                                    st, fontSize = 12.sp,
-                                    color = if (on) skin.onFlame else skin.inkDim
+                                    st,
+                                    fontSize = Sz.label.sp,
+                                    color = if (selected) skin.onFlame else skin.inkDim,
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.height(9.dp))
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(skin.surface)
-                            .border(1.dp, skin.hairSoft, RoundedCornerShape(9.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) {
-                        if (style.isBlank()) {
-                            Text("自己写一句", fontSize = 12.sp, color = skin.inkFaint)
-                        }
-                        BasicTextField(
-                            value = style,
-                            onValueChange = { style = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = skin.ink, fontSize = 12.sp),
-                            modifier = Modifier.fillMaxWidth()
+                    if (customMood) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "自定义语气",
+                            fontSize = Sz.micro.sp,
+                            color = skin.inkFaint,
+                            modifier = Modifier.padding(bottom = 6.dp),
                         )
+                        val shape = RoundedCornerShape(skin.rChip)
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(shape)
+                                .background(skin.surfaceHi)
+                                .border(1.dp, skin.hairSoft, shape)
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                        ) {
+                            BasicTextField(
+                                value = style,
+                                onValueChange = { style = it.take(80) },
+                                singleLine = false,
+                                maxLines = 3,
+                                textStyle = TextStyle(
+                                    color = skin.ink,
+                                    fontSize = Sz.label.sp,
+                                    lineHeight = 19.sp,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }

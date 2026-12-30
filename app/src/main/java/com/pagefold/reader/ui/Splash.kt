@@ -84,7 +84,7 @@ fun Splash(skin: Skin, onDone: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Text(
                 "一款中国古风的听书应用",
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 color = skin.inkDim,
                 textAlign = TextAlign.Center,
             )

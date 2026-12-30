@@ -50,6 +50,8 @@ data class Skin(
     val grain: Float,
     val scan: Boolean,
     val cut: Boolean,
+    /** 光斑强度倍数，0 = 不画。 */
+    val spot: Float = 1f,
 ) {
     val accentSoft: Color get() = flame.copy(alpha = if (dark) 0.16f else 0.12f)
     /** 浮层底下的那层「压暗」。不用黑。 */
@@ -58,18 +60,18 @@ data class Skin(
     /** 不透明底。盖住下层的构件用它。 */
     val surface: Color
         get() = when (mat) {
-            Mat.GLASS -> if (dark) Color(0xFF12151C) else Color(0xFFF7F8FA)
+            Mat.GLASS -> if (dark) Color(0xFF12151C) else Color(0xFFEDF0F6)
             Mat.FROST -> panel
-            Mat.HUD -> if (dark) Color(0xFF070C0E) else Color(0xFFF4F6F7)
+            Mat.HUD -> if (dark) Color(0xFF070C0E) else Color(0xFFEAF1F1)
             Mat.PAPER -> panel
         }
 
     /** 不透明底上的抬升层：卡片、输入框、选中项。 */
     val surfaceHi: Color
         get() = when (mat) {
-            Mat.GLASS -> if (dark) Color(0xFF1A1F29) else Color(0xFFFFFFFF)
+            Mat.GLASS -> if (dark) Color(0xFF1A1F29) else Color(0xFFF7F9FC)
             Mat.FROST -> panelLift
-            Mat.HUD -> if (dark) Color(0xFF0D1417) else Color(0xFFFFFFFF)
+            Mat.HUD -> if (dark) Color(0xFF0D1417) else Color(0xFFF2F8F8)
             Mat.PAPER -> panelLift
         }
 }
@@ -84,36 +86,36 @@ private val MONO = FontFamily.Monospace
 val GlassNight = Skin(
     key = "glass_night", label = "玻璃 · 夜航", tagline = "深空蓝的透光面板",
     dark = true, mat = Mat.GLASS,
-    ground = Color(0xFF070A12),
+    ground = Color(0xFF1B2232),
     spotA = Color(0xFF3A54C8), spotB = Color(0xFF0E6E70), spotC = Color(0xFF6B2E8E),
     panel = Color(0xFFFFFFFF).copy(alpha = 0.055f),
     panelLift = Color(0xFFFFFFFF).copy(alpha = 0.095f),
     panelSink = Color(0xFF000000).copy(alpha = 0.25f),
     hair = Color(0xFFFFFFFF).copy(alpha = 0.13f),
     hairSoft = Color(0xFFFFFFFF).copy(alpha = 0.06f),
-    ink = Color(0xFFF0F3FA), inkDim = Color(0xFF97A1B8), inkFaint = Color(0xFF5A6377),
+    ink = Color(0xFFF0F3FA), inkDim = Color(0xFF97A1B8), inkFaint = Color(0xFF6F7A92),
     flame = Color(0xFF6FC6F0), onFlame = Color(0xFF04121C),
     flameGhost = Color(0xFF6FC6F0).copy(alpha = 0.14f),
     ok = Color(0xFF5BD6A0), warn = Color(0xFFF0C25E), bad = Color(0xFFF0705E),
     rBig = 30.dp, rCard = 20.dp, rChip = 12.dp,
-    titleFont = SANS, numFont = SANS, grain = 0.020f, scan = false, cut = false,
+    titleFont = SANS, numFont = SANS, grain = 0f, scan = false, cut = false, spot = 0.72f,
 )
 
 val GlassDawn = GlassNight.copy(
     key = "glass_dawn", label = "玻璃 · 晨雾", tagline = "奶白通透的柔光",
     dark = false, mat = Mat.GLASS,
-    ground = Color(0xFFE9EEF8),
+    ground = Color(0xFFE1E5EF),
     spotA = Color(0xFFBDD5FF), spotB = Color(0xFFB9EAE4), spotC = Color(0xFFE2D6FF),
-    panel = Color(0xFFFFFFFF).copy(alpha = 0.60f),
-    panelLift = Color(0xFFFFFFFF).copy(alpha = 0.82f),
+    panel = Color(0xFFFFFFFF).copy(alpha = 0.50f),
+    panelLift = Color(0xFFFFFFFF).copy(alpha = 0.72f),
     panelSink = Color(0xFF5B6B8C).copy(alpha = 0.10f),
     hair = Color(0xFFFFFFFF).copy(alpha = 0.90f),
     hairSoft = Color(0xFF2C3A50).copy(alpha = 0.08f),
-    ink = Color(0xFF101B29), inkDim = Color(0xFF5A6880), inkFaint = Color(0xFF98A3B5),
+    ink = Color(0xFF101B29), inkDim = Color(0xFF5A6880), inkFaint = Color(0xFF6D7582),
     flame = Color(0xFF1C6FD0), onFlame = Color(0xFFFFFFFF),
     flameGhost = Color(0xFF1C6FD0).copy(alpha = 0.12f),
     ok = Color(0xFF1E8E62), warn = Color(0xFF9A6B12), bad = Color(0xFFC04434),
-    grain = 0.014f,
+    grain = 0f,
 )
 
 // ────────────────────────────────────────────────────────────────
@@ -122,18 +124,18 @@ val GlassDawn = GlassNight.copy(
 val FrostSlate = Skin(
     key = "frost_slate", label = "磨砂 · 石墨", tagline = "哑光岩面，颗粒手感",
     dark = true, mat = Mat.FROST,
-    ground = Color(0xFF16171A),
+    ground = Color(0xFF1F2124),
     spotA = Color(0xFF2A2C31), spotB = Color(0xFF1F2126), spotC = Color(0xFF2E2A26),
-    panel = Color(0xFF212327),
-    panelLift = Color(0xFF2A2D32),
-    panelSink = Color(0xFF141518),
-    hair = Color(0xFF32363C), hairSoft = Color(0xFF262A2F),
-    ink = Color(0xFFEBEBE9), inkDim = Color(0xFF9C9D9B), inkFaint = Color(0xFF6A6C6B),
+    panel = Color(0xFF2A2D31),
+    panelLift = Color(0xFF34383D),
+    panelSink = Color(0xFF181A1D),
+    hair = Color(0xFF3B4046), hairSoft = Color(0xFF2E3237),
+    ink = Color(0xFFEBEBE9), inkDim = Color(0xFF9C9D9B), inkFaint = Color(0xFF777978),
     flame = Color(0xFFC9A96E), onFlame = Color(0xFF1A1408),
     flameGhost = Color(0xFFC9A96E).copy(alpha = 0.15f),
     ok = Color(0xFF6FBE8C), warn = Color(0xFFD9A85C), bad = Color(0xFFD9705F),
     rBig = 18.dp, rCard = 14.dp, rChip = 10.dp,
-    titleFont = SANS, numFont = MONO, grain = 0.055f, scan = false, cut = false,
+    titleFont = SANS, numFont = MONO, grain = 0.024f, scan = false, cut = false, spot = 0.5f,
 )
 
 val FrostBone = FrostSlate.copy(
@@ -141,15 +143,15 @@ val FrostBone = FrostSlate.copy(
     dark = false, mat = Mat.FROST,
     ground = Color(0xFFE7E4DE),
     spotA = Color(0xFFF2EFE9), spotB = Color(0xFFDED9D0), spotC = Color(0xFFEFE9DD),
-    panel = Color(0xFFF5F2EC),
-    panelLift = Color(0xFFFCFAF5),
-    panelSink = Color(0xFFDCD7CE),
+    panel = Color(0xFFEFECE6),
+    panelLift = Color(0xFFF4F1EB),
+    panelSink = Color(0xFFD6D0C8),
     hair = Color(0xFFD3CDC2), hairSoft = Color(0xFFE2DDD4),
-    ink = Color(0xFF1D1C1A), inkDim = Color(0xFF65625D), inkFaint = Color(0xFF9B978F),
+    ink = Color(0xFF1D1C1A), inkDim = Color(0xFF65625D), inkFaint = Color(0xFF77736D),
     flame = Color(0xFF8A6A34), onFlame = Color(0xFFFFFBF2),
     flameGhost = Color(0xFF8A6A34).copy(alpha = 0.12f),
     ok = Color(0xFF3F7A55), warn = Color(0xFF8A6A22), bad = Color(0xFFA34732),
-    grain = 0.048f,
+    grain = 0.022f,
 )
 
 // ────────────────────────────────────────────────────────────────
@@ -158,34 +160,34 @@ val FrostBone = FrostSlate.copy(
 val HudVoid = Skin(
     key = "hud_void", label = "科幻 · 深空", tagline = "切角舱体，扫描线",
     dark = true, mat = Mat.HUD,
-    ground = Color(0xFF03070A),
+    ground = Color(0xFF15242C),
     spotA = Color(0xFF08383A), spotB = Color(0xFF0A2436), spotC = Color(0xFF06403A),
-    panel = Color(0xFF08131A),
-    panelLift = Color(0xFF0D1E27),
-    panelSink = Color(0xFF040C11),
-    hair = Color(0xFF1B4448), hairSoft = Color(0xFF122E33),
-    ink = Color(0xFFCBEFF0), inkDim = Color(0xFF6E9BA0), inkFaint = Color(0xFF42666C),
+    panel = Color(0xFF1C2E38),
+    panelLift = Color(0xFF223843),
+    panelSink = Color(0xFF101C24),
+    hair = Color(0xFF2D5A5F), hairSoft = Color(0xFF254349),
+    ink = Color(0xFFCBEFF0), inkDim = Color(0xFF8AB4B8), inkFaint = Color(0xFF558188),
     flame = Color(0xFF2FE3C8), onFlame = Color(0xFF00120F),
     flameGhost = Color(0xFF2FE3C8).copy(alpha = 0.13f),
     ok = Color(0xFF2FE3C8), warn = Color(0xFFF0B23E), bad = Color(0xFFFF5C61),
     rBig = 4.dp, rCard = 3.dp, rChip = 2.dp,
-    titleFont = MONO, numFont = MONO, grain = 0.012f, scan = true, cut = true,
+    titleFont = MONO, numFont = MONO, grain = 0f, scan = true, cut = true, spot = 0.5f,
 )
 
 val HudLab = HudVoid.copy(
     key = "hud_lab", label = "科幻 · 净室", tagline = "白得晃眼",
     dark = false, mat = Mat.HUD,
-    ground = Color(0xFFE8F1F1),
+    ground = Color(0xFFDEE7E7),
     spotA = Color(0xFFD3EAE7), spotB = Color(0xFFD8E8F1), spotC = Color(0xFFE6F0E9),
-    panel = Color(0xFFFBFFFF),
-    panelLift = Color(0xFFFFFFFF),
-    panelSink = Color(0xFFDCE9E9),
+    panel = Color(0xFFEAF2F2),
+    panelLift = Color(0xFFF2F8F8),
+    panelSink = Color(0xFFD4E1E1),
     hair = Color(0xFFB7D5D3), hairSoft = Color(0xFFD0E4E2),
-    ink = Color(0xFF07201F), inkDim = Color(0xFF4A6C6B), inkFaint = Color(0xFF84A3A2),
+    ink = Color(0xFF07201F), inkDim = Color(0xFF4A6C6B), inkFaint = Color(0xFF617978),
     flame = Color(0xFF0B8C7C), onFlame = Color(0xFFFFFFFF),
     flameGhost = Color(0xFF0B8C7C).copy(alpha = 0.11f),
     ok = Color(0xFF0B8C7C), warn = Color(0xFF9A6A10), bad = Color(0xFFB23A32),
-    grain = 0.010f,
+    grain = 0f,
 )
 
 // ────────────────────────────────────────────────────────────────
@@ -194,34 +196,34 @@ val HudLab = HudVoid.copy(
 val PaperInk = Skin(
     key = "paper_ink", label = "纸墨 · 宣", tagline = "一张宣纸，半边砑光",
     dark = false, mat = Mat.PAPER,
-    ground = Color(0xFFF2ECDF),
+    ground = Color(0xFFEAE4D8),
     spotA = Color(0xFFFAF5EA), spotB = Color(0xFFEDE4D2), spotC = Color(0xFFF6EFE2),
-    panel = Color(0xFFFBF7ED),
-    panelLift = Color(0xFFFFFCF4),
-    panelSink = Color(0xFFE9E1D0),
+    panel = Color(0xFFF2ECE0),
+    panelLift = Color(0xFFF8F2E8),
+    panelSink = Color(0xFFE1D8C6),
     hair = Color(0xFFDDD2BC), hairSoft = Color(0xFFEDE5D5),
-    ink = Color(0xFF221C15), inkDim = Color(0xFF6B6152), inkFaint = Color(0xFF9E9382),
+    ink = Color(0xFF221C15), inkDim = Color(0xFF6B6152), inkFaint = Color(0xFF7C7365),
     flame = Color(0xFFA63D28), onFlame = Color(0xFFFFF8F2),
     flameGhost = Color(0xFFA63D28).copy(alpha = 0.10f),
     ok = Color(0xFF3E6B47), warn = Color(0xFF8A6410), bad = Color(0xFF9E3222),
     rBig = 8.dp, rCard = 6.dp, rChip = 4.dp,
-    titleFont = SERIF, numFont = SERIF, grain = 0.035f, scan = false, cut = false,
+    titleFont = SERIF, numFont = SERIF, grain = 0.022f, scan = false, cut = false, spot = 0f,
 )
 
 val PaperNight = PaperInk.copy(
     key = "paper_night", label = "纸墨 · 夜读", tagline = "油灯离纸三寸",
     dark = true, mat = Mat.PAPER,
-    ground = Color(0xFF12100C),
+    ground = Color(0xFF24201A),
     spotA = Color(0xFF251E15), spotB = Color(0xFF1A1611), spotC = Color(0xFF2A2018),
-    panel = Color(0xFF1B1712),
-    panelLift = Color(0xFF241F18),
-    panelSink = Color(0xFF100D0A),
-    hair = Color(0xFF342C22), hairSoft = Color(0xFF251F19),
-    ink = Color(0xFFE7DCC7), inkDim = Color(0xFF9C8F79), inkFaint = Color(0xFF6A6053),
+    panel = Color(0xFF2C261D),
+    panelLift = Color(0xFF352E24),
+    panelSink = Color(0xFF1B1813),
+    hair = Color(0xFF443A2D), hairSoft = Color(0xFF342C22),
+    ink = Color(0xFFE7DCC7), inkDim = Color(0xFF9C8F79), inkFaint = Color(0xFF837767),
     flame = Color(0xFFD98554), onFlame = Color(0xFF1A0F06),
     flameGhost = Color(0xFFD98554).copy(alpha = 0.14f),
     ok = Color(0xFF7FB98A), warn = Color(0xFFD6A659), bad = Color(0xFFD0715B),
-    grain = 0.045f,
+    grain = 0.026f,
 )
 
 /** 四套主题，每套含明暗两个变体。界面只认这 4 个 key。 */

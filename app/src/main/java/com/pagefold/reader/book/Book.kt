@@ -361,13 +361,18 @@ class Shelf(ctx: Context) {
         return list
     }
 
-    fun rename(id: String, title: String): List<BookMeta> {
+    /** 改书名与作者。调用方是书房的长按菜单，书架索引与这一本自己的底一起写。 */
+    fun editDetails(id: String, title: String, author: String): List<BookMeta> {
         val list = all().toMutableList()
         val i = list.indexOfFirst { it.id == id }
         val t = title.trim()
         if (i >= 0 && t.isNotBlank()) {
-            list[i] = list[i].copy(title = t.take(60))
+            list[i] = list[i].copy(
+                title = t.take(60),
+                author = author.trim().take(60),
+            )
             save(list)
+            setAside(list[i])
         }
         return list
     }

@@ -15,8 +15,8 @@ android {
         applicationId = "com.pagefold.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 240
-        versionName = "8.0"
+        versionCode = 246
+        versionName = "8.6"
     }
 
     /*

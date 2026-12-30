@@ -45,7 +45,7 @@ Quolune 是一款中国古风界面风格的安卓中文听书应用，完全免
 
 ### 1. 下载并安装
 
-前往 [最新 Release](https://github.com/88Lookingupatthestars88/Quolune/releases/latest)，下载 **Quolune-8.0.apk** 并安装。
+前往 [最新 Release](https://github.com/88Lookingupatthestars88/Quolune/releases/latest)，下载 **Quolune-8.6.apk** 并安装。
 
 首次启动时，请阅读并确认用户协议与隐私政策。
 

@@ -56,28 +56,31 @@ fun Ground(modifier: Modifier = Modifier, skin: Skin = LocalSkin.current) {
         val w = size.width
         val h = size.height
         val m = min(w, h)
+        val k = skin.spot
         val brushA = Brush.radialGradient(
-            colors = listOf(skin.spotA.copy(alpha = if (skin.dark) 0.55f else 0.85f), Color.Transparent),
+            colors = listOf(skin.spotA.copy(alpha = (if (skin.dark) 0.55f else 0.85f) * k), Color.Transparent),
             center = Offset(w * 0.16f, h * 0.10f), radius = m * 1.05f
         )
         val brushB = Brush.radialGradient(
-            colors = listOf(skin.spotB.copy(alpha = if (skin.dark) 0.42f else 0.70f), Color.Transparent),
+            colors = listOf(skin.spotB.copy(alpha = (if (skin.dark) 0.42f else 0.70f) * k), Color.Transparent),
             center = Offset(w * 0.94f, h * 0.34f), radius = m * 0.95f
         )
         val brushC = Brush.radialGradient(
-            colors = listOf(skin.spotC.copy(alpha = if (skin.dark) 0.34f else 0.55f), Color.Transparent),
+            colors = listOf(skin.spotC.copy(alpha = (if (skin.dark) 0.34f else 0.55f) * k), Color.Transparent),
             center = Offset(w * 0.66f, h * 0.92f), radius = m * 1.15f
         )
         val grain = if (skin.grain > 0f) grainBrush(skin.grain, 0x5EED) else null
         onDrawBehind {
             drawRect(skin.ground)
-            drawRect(brushA)
-            drawRect(brushB)
-            drawRect(brushC)
+            if (k > 0f) {
+                drawRect(brushA)
+                drawRect(brushB)
+                drawRect(brushC)
+            }
             if (skin.scan) {
-                val step = 4.dp.toPx()
+                val step = 6.dp.toPx()
                 var y = 0f
-                val c = if (skin.dark) Color.White.copy(alpha = 0.018f) else Color.Black.copy(alpha = 0.016f)
+                val c = if (skin.dark) Color.White.copy(alpha = 0.010f) else Color.Black.copy(alpha = 0.008f)
                 while (y < h) {
                     drawRect(c, topLeft = Offset(0f, y), size = Size(w, 1f))
                     y += step

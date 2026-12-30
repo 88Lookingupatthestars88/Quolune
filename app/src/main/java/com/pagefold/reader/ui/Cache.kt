@@ -146,7 +146,7 @@ fun CacheScreen(app: App, onBack: () -> Unit) {
                 Spacer(Modifier.width(4.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        head, fontSize = 20.sp, color = skin.ink,
+                        head, fontSize = 22.sp, color = skin.ink,
                         fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont, maxLines = 2
                     )
                     Text(sub, fontSize = 11.sp, color = skin.inkDim)
@@ -247,10 +247,10 @@ private fun GroupRow(
             .tap { onOpen() }
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Text(title, fontSize = 14.sp, color = s.ink, maxLines = 2, lineHeight = 19.sp)
+        Text(title, fontSize = 15.sp, color = s.ink, maxLines = 2, lineHeight = 19.sp)
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(sub, fontSize = 10.sp, color = s.inkFaint, modifier = Modifier.weight(1f))
+            Text(sub, fontSize = 11.sp, color = s.inkFaint, modifier = Modifier.weight(1f))
             Text(
                 dropText, fontSize = 11.sp, color = s.flame,
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).tap { onDrop() }
@@ -278,7 +278,7 @@ private fun LineRow(ln: Offline.Item, playing: Boolean, onPlay: () -> Unit) {
             Text(
                 listOf(ln.voice, stamp(ln.at), size(ln.bytes)).filter { it.isNotBlank() }
                     .joinToString(" · "),
-                fontSize = 10.sp, color = s.inkFaint, maxLines = 1
+                fontSize = 11.sp, color = s.inkFaint, maxLines = 1
             )
         }
         Box(

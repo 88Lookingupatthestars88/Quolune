@@ -1106,7 +1106,7 @@ fun CastScreen(
                         "　　（小刚）小明\n" +
                         "　　（小美 小丽）女声\n" +
                         "　　也可以直接粘这里导出的 .cast。规则不从文件里读。",
-                    fontSize = 10.sp, lineHeight = 17.sp, color = s.inkFaint,
+                    fontSize = 11.sp, lineHeight = 17.sp, color = s.inkFaint,
                 )
                 Spacer(Modifier.height(12.dp))
                 Btn("挑一个文件", { readFile.launch(arrayOf("*/*")) }, BtnKind.PRIMARY, Modifier.fillMaxWidth())
@@ -1142,7 +1142,7 @@ Text(
 "文本是一行一组，手改方便，也能直接导回来：\n" +
 "　　（小红 小明 小刚）少年音\n" +
 "规则不进文本 —— 规则是这本书里的兜底，换个地方就用不上了。",
-fontSize = 10.sp, lineHeight = 17.sp, color = s.inkFaint,
+fontSize = 11.sp, lineHeight = 17.sp, color = s.inkFaint,
 )
 }
 }
@@ -1375,7 +1375,7 @@ private fun RuleRow(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     if (bad) rule.pattern.ifBlank { "空" } else summarize(rule.pattern),
-                    fontSize = 9.sp, lineHeight = 14.sp,
+                    fontSize = 11.sp, lineHeight = 14.sp,
                     color = if (bad) s.bad else s.inkFaint.copy(alpha = 0.75f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2630,7 +2630,7 @@ private fun ColumnScope.StepNames(
                 Tick(hit, "发", "不发")
                 Text(
                     if (open) "˅" else "›",
-                    fontSize = 12.sp, color = s.inkFaint,
+                    fontSize = 13.sp, color = s.inkFaint,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .tap { opened = if (open) opened - label else opened + label }
@@ -2683,7 +2683,7 @@ private fun ColumnScope.StepNames(
                     /* 这颗自己吃掉点击，不冒到整行那一下。 */
                     Text(
                         "换",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = s.flame,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))

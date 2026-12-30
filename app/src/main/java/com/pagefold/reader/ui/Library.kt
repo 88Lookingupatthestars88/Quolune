@@ -105,6 +105,7 @@ fun LibraryScreen(
     var renaming by remember { mutableStateOf<BookMeta?>(null) }
     var reassign by remember { mutableStateOf<BookMeta?>(null) }
     var draft by remember { mutableStateOf("") }
+    var authorDraft by remember { mutableStateOf("") }
     var newGroup by remember { mutableStateOf("") }
     var shelfSel by remember { mutableStateOf("") }
 
@@ -208,13 +209,13 @@ Panel(lift = true) { Busy(busy ?: "") }
 }
 }
 
-// 长按：改名 / 换封面 / 归架 / 移出
+// 长按：编辑书名与作者 / 换封面 / 归架 / 移出
 menu?.let { b ->
 Sheet(skin.scrim) {
 Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 18.dp)) {
 T(b.title, size = 14, weight = FontWeight.Medium, maxLines = 2)
 Spacer(Modifier.height(12.dp))
-SheetRow("改个名字") { draft = b.title; renaming = b; menu = null }
+SheetRow("编辑书名与作者") { draft = b.title; authorDraft = b.author; renaming = b; menu = null }
 SheetRow("换一张封面") { renamingCover = b; menu = null; coverPick.launch(arrayOf("image/*")) }
 SheetRow("归到哪一架") { reassign = b; menu = null }
 SheetRow("删除", danger = true) { confirmDel = b.id; menu = null }
@@ -225,26 +226,32 @@ Btn("收起", { menu = null }, BtnKind.GHOST, Modifier.fillMaxWidth())
 }
 }
 
-// 改名
+// 书名与作者
 renaming?.let { b ->
 val target = b
 Dialog(skin.scrim) {
-T("书名", size = 13, weight = FontWeight.Medium)
+T("书籍信息", size = Sz.label, weight = FontWeight.Medium)
 Spacer(Modifier.height(10.dp))
-// 书名常常很长（有的把「作者：某某」也带在里头）。
-// 单行框只会裁掉后半截，手划也划不到底，这里给它两到四行，写完能整段看见。
+T("书名", size = Sz.micro, color = skin.inkFaint)
+Spacer(Modifier.height(6.dp))
+// 书名常常很长（有的把「作者：某某」也带在里头）。单行框只会裁掉后半截，
+// 手划也划不到底，这里给它两行，写完能整段看见。
 Field(
 draft, { draft = it }, "书名",
 singleLine = false,
-maxLines = 4,
+maxLines = 2,
 )
+Spacer(Modifier.height(12.dp))
+T("作者", size = Sz.micro, color = skin.inkFaint)
+Spacer(Modifier.height(6.dp))
+Field(authorDraft, { authorDraft = it }, "作者（可留空）")
 Spacer(Modifier.height(16.dp))
 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
 Btn("算了", { renaming = null }, BtnKind.GHOST, Modifier.weight(1f))
 Btn("存下", {
-books = app.shelf.rename(target.id, draft)
+books = app.shelf.editDetails(target.id, draft, authorDraft)
 renaming = null
-}, BtnKind.PRIMARY, Modifier.weight(1f))
+}, BtnKind.PRIMARY, Modifier.weight(1f), enabled = draft.isNotBlank())
 }
 }
 }
@@ -419,7 +426,7 @@ private fun ShelfTab(text: String, on: Boolean, count: Int, onClick: () -> Unit)
             )
             if (count > 0) {
                 Spacer(Modifier.width(4.dp))
-                Text("$count", fontSize = 9.sp, color = s.inkFaint)
+                Text("$count", fontSize = 11.sp, color = s.inkFaint)
             }
         }
         Spacer(Modifier.height(5.dp))
@@ -453,7 +460,7 @@ private fun BookTile(b: BookMeta, reading: Boolean, onOpen: () -> Unit, onHold: 
                         .background(s.ground.copy(alpha = 0.72f))
                         .padding(horizontal = 6.dp, vertical = 3.dp)
                 ) {
-                    Text("在读", fontSize = 9.sp, color = s.flame, letterSpacing = 0.5.sp)
+                    Text("在读", fontSize = 11.sp, color = s.flame, letterSpacing = 0.5.sp)
                 }
             }
             // 长按能出的那张菜单，从这里也能出。不是所有人都想得到长按。
@@ -468,25 +475,33 @@ private fun BookTile(b: BookMeta, reading: Boolean, onOpen: () -> Unit, onHold: 
                 Text("⋯", fontSize = 13.sp, color = s.inkDim, lineHeight = 13.sp)
             }
         }
-        Spacer(Modifier.height(9.dp))
-        Text(
-            b.title.ifBlank { "未命名" }, fontSize = 12.5.sp, lineHeight = 17.sp,
-            color = s.ink, fontWeight = FontWeight.Medium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-            fontFamily = s.titleFont,
-        )
-        Spacer(Modifier.height(4.dp))
-        /* 底下这一行：作者在前，读到哪一章在后。书名单独一行。 */
+        /* 自绘封面里已经排了书名，只有换过图的才在下面补一行。 */
+        if (b.cover.isNotBlank() || b.title.isBlank()) {
+            Spacer(Modifier.height(9.dp))
+            Text(
+                b.title.ifBlank { "未命名" }, fontSize = Sz.label.sp, lineHeight = 17.sp,
+                color = s.ink, fontWeight = FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                fontFamily = s.titleFont,
+            )
+            Spacer(Modifier.height(4.dp))
+        }
+        /* 底下这一行：作者在前，读到哪一章在后。 */
         val tail = when {
             b.openedAt > 0 -> chapterLabel(b)
             b.chapters > 0 -> "${b.chapters} 章"
             else -> "${(b.chars / 10000).coerceAtLeast(1)} 万字"
         }
-        Text(
-            if (b.author.isNotBlank()) b.author + " · " + tail else tail,
-            fontSize = 10.sp, color = s.inkFaint, maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                b.author.ifBlank { "未知作者" },
+                fontSize = 11.sp, color = s.inkDim, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(tail, fontSize = 11.sp, color = s.inkFaint, maxLines = 1)
+        }
     }
 }
 
@@ -511,7 +526,7 @@ private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
         /* 后台解、按路径缓存。书房滚动时不在主线程解图。 */
         val bmp = com.pagefold.reader.kit.picture(b.cover)
         if (bmp != null) {
-            Box(modifier.clip(RoundedCornerShape(3.dp)).background(s.panelSink)) {
+            Box(modifier.clip(RoundedCornerShape(s.rChip)).background(s.panelSink)) {
                 androidx.compose.foundation.Image(
                     bitmap = bmp, contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
@@ -523,13 +538,25 @@ private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
         }
     }
 
-    /* 封面是一张纸，不随四套主题变深变浅，只分明暗两档。 */
-    val paper = if (s.dark) Color(0xFF211E1A) else Color(0xFFF4EEE2)
-    val ink = if (s.dark) Color(0xFFE6DECD) else Color(0xFF2A231B)
-    val grey = if (s.dark) Color(0xFF8D8578) else Color(0xFF8B7D68)
-    val seal = if (s.dark) Color(0xFFA8452F) else Color(0xFF9C3B2B)
+    /* 封面按材质取色：玻璃、科幻跟皮肤走，磨砂用面板色，纸墨仍是一张纸。 */
+    val mat = s.mat
+    val glass = mat == com.pagefold.reader.kit.Mat.GLASS
+    val hud = mat == com.pagefold.reader.kit.Mat.HUD
+    val onPaper = mat == com.pagefold.reader.kit.Mat.PAPER
+    val paper = when {
+        glass && s.dark -> Color(0xFF151D2A)
+        glass -> Color(0xFFF5F8FD)
+        hud -> s.panel
+        mat == com.pagefold.reader.kit.Mat.FROST -> s.panel
+        s.dark -> Color(0xFF211E1A)
+        else -> Color(0xFFF4EEE2)
+    }
+    val ink = if (onPaper) (if (s.dark) Color(0xFFE6DECD) else Color(0xFF2A231B)) else s.ink
+    val grey = if (onPaper) (if (s.dark) Color(0xFF8D8578) else Color(0xFF8B7D68)) else s.inkDim
+    val seal = if (onPaper) (if (s.dark) Color(0xFFA8452F) else Color(0xFF9C3B2B)) else s.flame
+    val fam = if (hud) s.numFont else FontFamily.Serif
 
-    BoxWithConstraints(modifier.clip(RoundedCornerShape(3.dp)).background(paper)) {
+    BoxWithConstraints(modifier.clip(RoundedCornerShape(s.rCard)).background(paper)) {
         val w = maxWidth.value
         val h = maxHeight.value
         /* 92 是「接着听」那条的小格。小于它就不摆朱点和作者。 */
@@ -537,7 +564,10 @@ private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
 
         Box(
             Modifier.fillMaxSize().padding(if (mini) 3.dp else (w * 0.06f).dp)
-                .border(0.7.dp, ink.copy(alpha = 0.13f))
+                .border(
+                    if (hud) 1.dp else 0.7.dp,
+                    if (hud) s.hair else ink.copy(alpha = 0.13f),
+                )
         )
         if (!mini && w > 0f && h > 0f) {
             Box(
@@ -608,7 +638,7 @@ private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
                         fontSize = sFs.sp,
                         lineHeight = (sFs * 1.18f).sp,
                         color = grey,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = fam,
                         maxLines = 1,
                     )
                     Spacer(Modifier.height((sFs * 0.34f).dp))
@@ -619,7 +649,7 @@ private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
                         fontSize = fs.sp,
                         lineHeight = (fs * 1.28f).sp,
                         color = ink,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = fam,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                     )
@@ -630,7 +660,7 @@ private fun Cover(b: BookMeta, modifier: Modifier, bar: Boolean = true) {
                         who.take(12),
                         fontSize = (fs * 0.42f).coerceAtLeast(6f).sp,
                         color = grey,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = fam,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -762,7 +792,7 @@ private fun SheetRow(text: String, danger: Boolean = false, onClick: () -> Unit)
             .padding(vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text, fontSize = 14.sp, color = if (danger) s.bad else s.ink)
+        Text(text, fontSize = 15.sp, color = if (danger) s.bad else s.ink)
     }
 }
 
@@ -775,7 +805,7 @@ private fun ShelfOption(text: String, on: Boolean, onClick: () -> Unit) {
             .padding(vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text, fontSize = 14.sp, color = if (on) s.flame else s.ink, modifier = Modifier.weight(1f))
+        Text(text, fontSize = 15.sp, color = if (on) s.flame else s.ink, modifier = Modifier.weight(1f))
         if (on) Icon(Icons.Default.Check, null, tint = s.flame, modifier = Modifier.size(16.dp))
     }
 }

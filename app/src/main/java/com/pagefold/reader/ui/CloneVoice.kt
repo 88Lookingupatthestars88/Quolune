@@ -207,7 +207,7 @@ internal fun CloneVoice(
         ) {
             Text(
                 "让引擎说出你的声音",
-                fontSize = 20.sp, color = skin.ink, lineHeight = 27.sp,
+                fontSize = 22.sp, color = skin.ink, lineHeight = 27.sp,
                 fontWeight = FontWeight.SemiBold, fontFamily = skin.titleFont
             )
             Spacer(Modifier.height(5.dp))
@@ -220,7 +220,7 @@ internal fun CloneVoice(
                 Spacer(Modifier.height(16.dp))
                 Text(
                     "现在没有能复刻的声源。先去「定音」把 MiMo 打开，再回来。",
-                    fontSize = 12.sp, color = skin.inkDim, lineHeight = 18.sp
+                    fontSize = 13.sp, color = skin.inkDim, lineHeight = 18.sp
                 )
                 Spacer(Modifier.height(16.dp))
                 Btn("知道了", onClose, BtnKind.GHOST, modifier = Modifier.fillMaxWidth())
@@ -233,7 +233,7 @@ internal fun CloneVoice(
                     able.forEach { e ->
                         val on = e.id == pick
                         Text(
-                            e.name, fontSize = 12.sp,
+                            e.name, fontSize = 13.sp,
                             color = if (on) skin.flame else skin.inkDim,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(9.dp))
@@ -292,7 +292,7 @@ shape?.localOnly == true ->
 else ->
     "10 秒到 5 分钟，10 MB 以内。做好了七天内得用一次，不然对面会删。"
 },
-fontSize = 10.sp, color = skin.inkFaint, lineHeight = 15.sp
+fontSize = 11.sp, color = skin.inkFaint, lineHeight = 15.sp
 )
 
 hint?.let {
@@ -355,7 +355,7 @@ desc = note.trim(),
             Spacer(Modifier.height(9.dp))
             Text(
                 "只拿你本人、或已经获准使用的声音。",
-                fontSize = 10.sp, color = skin.inkFaint
+                fontSize = 11.sp, color = skin.inkFaint
             )
         }
     }
@@ -422,7 +422,7 @@ private fun SampleGate(
                 Text(
                     "复刻音色",
                     modifier = Modifier.fillMaxWidth(),
-                    fontSize = 19.sp,
+                    fontSize = 22.sp,
                     color = s.ink,
                     fontFamily = s.titleFont,
                     letterSpacing = 1.sp,
@@ -431,12 +431,12 @@ private fun SampleGate(
                 Spacer(Modifier.height(16.dp))
                 Text(
                     "本应用将录制一段您的声音，或由您指定一个音频文件，上传到您配置的服务商（包括您此后添加的），用来生成音色。",
-                    fontSize = 14.sp, lineHeight = 23.sp, color = s.inkDim,
+                    fontSize = 15.sp, lineHeight = 23.sp, color = s.inkDim,
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "服务商的要求不同，样本可能在本机留一份，也可能不留。留下的那份随音色一起删除。服务商一端的留存与删除，由该服务商决定。",
-                    fontSize = 14.sp, lineHeight = 23.sp, color = s.inkDim,
+                    fontSize = 15.sp, lineHeight = 23.sp, color = s.inkDim,
                 )
                 Spacer(Modifier.height(16.dp))
                 Rule()
@@ -467,7 +467,7 @@ private fun SampleGate(
                             ) { append("《声音样本处理说明》") }
                         },
                         modifier = Modifier.weight(1f),
-                        fontSize = 14.sp, lineHeight = 23.sp, color = s.inkDim,
+                        fontSize = 15.sp, lineHeight = 23.sp, color = s.inkDim,
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -537,13 +537,13 @@ private fun Saying(
                     has -> if (ready > 0) "手上这段 ${ready} 秒" else "手上这段够用了"
                     else -> "从这儿开始，念一两句话"
                 },
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 color = if (recording) s.flame else s.ink, lineHeight = 17.sp
             )
             Spacer(Modifier.height(3.dp))
             Text(
                 if (recording) "别停太久，一口气说完" else "也可以用现成的文件",
-                fontSize = 10.sp, color = s.inkFaint, lineHeight = 15.sp
+                fontSize = 11.sp, color = s.inkFaint, lineHeight = 15.sp
             )
             if (!recording) {
                 Spacer(Modifier.height(4.dp))

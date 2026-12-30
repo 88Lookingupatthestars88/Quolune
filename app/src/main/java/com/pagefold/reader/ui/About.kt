@@ -80,14 +80,14 @@ fun AboutScreen(
             Column(Modifier.fillMaxWidth().padding(horizontal = Sz.gutter).padding(top = 24.dp)) {
                 Text(
                     "创作人",
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = skin.inkFaint,
                     letterSpacing = 3.sp,
                 )
                 Spacer(Modifier.height(7.dp))
                 Text(
                     "仰望星空才能无所畏惧",
-                    fontSize = 19.sp,
+                    fontSize = 22.sp,
                     lineHeight = 27.sp,
                     color = skin.ink,
                     fontWeight = FontWeight.Medium,
@@ -234,14 +234,14 @@ private fun LinkCard(mark: String, title: String, url: String) {
                     .background(s.flameGhost),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(mark, fontSize = 12.sp, color = s.flame, fontFamily = s.titleFont)
+                Text(mark, fontSize = 13.sp, color = s.flame, fontFamily = s.titleFont)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 14.sp, color = s.ink, fontFamily = s.titleFont)
+                Text(title, fontSize = 15.sp, color = s.ink, fontFamily = s.titleFont)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    url, fontSize = 10.sp, color = s.inkFaint,
+                    url, fontSize = 11.sp, color = s.inkFaint,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -250,7 +250,7 @@ private fun LinkCard(mark: String, title: String, url: String) {
         }
         said?.let {
             Spacer(Modifier.height(6.dp))
-            Text(it, fontSize = 10.sp, color = s.bad)
+            Text(it, fontSize = 11.sp, color = s.bad)
         }
     }
 }

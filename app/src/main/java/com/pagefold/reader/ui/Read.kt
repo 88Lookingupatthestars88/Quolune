@@ -1203,7 +1203,6 @@ fun ReadScreen(
     var armed by remember(book.id) { mutableStateOf(false) }
     // 这一回有没有按存档落好位。落好之前正文不画。
     var placed by remember(book.id) { mutableStateOf(false) }
-    var settled by remember(book.id) { mutableStateOf(false) }
     var cacheRef by remember { mutableStateOf<ChapterCache?>(null) }
     // 刚拖过进度条：这几秒不跟着念的位置滚。
     var quietUntil by remember { mutableLongStateOf(0L) }
@@ -1749,7 +1748,6 @@ fun ReadScreen(
             list.scrollToItem(a.blockOf(abs))
         }
         delay(50)
-        settled = true
         delay(160)
         armed = true
     }
@@ -2085,10 +2083,6 @@ fun ReadScreen(
         )
     }
 
-    /* 铺不铺这一层纸色。阅读这一页挑了图的时候，图是 Root 那层 BgLayer 画的，在这一层下面。 */
-    val hasOwnBg = remember(settings.bgJson, settings.shelfBg) {
-        com.pagefold.reader.field.BgSpec.decode(settings.bg("reader")) != null
-    }
     Box(
         Modifier.fillMaxSize()
             .onGloballyPositioned {
@@ -2096,7 +2090,6 @@ fun ReadScreen(
                 screenH = it.size.height.toFloat()
                 rootW = it.size.width.toFloat()
             }
-            .then(if (hasOwnBg) Modifier else Modifier.background(s.ground))
             /*
              * 正文盖不到的地方也要能点：章末、页脚、块与块之间的空行。
              * 只旁观，不消费事件；那一下落在字上、落在工具条上、已经被别人接走的，都不归这里管。
@@ -2732,12 +2725,6 @@ fun ReadScreen(
                 }
             }
         }
-
-        if (!settled) Box(
-            Modifier.fillMaxSize().then(
-                if (hasOwnBg) Modifier else Modifier.background(s.ground)
-            )
-        )
 
         val a = atlas
         AnimatedVisibility(
@@ -3870,7 +3857,7 @@ private fun SelBar(
 private fun BarText(text: String, onClick: () -> Unit) {
     val s = LocalSkin.current
     Text(
-        text, fontSize = 12.sp, color = s.inkDim,
+        text, fontSize = 13.sp, color = s.inkDim,
         modifier = Modifier
             .clip(RoundedCornerShape(9.dp))
             .tap { onClick() }
@@ -4274,7 +4261,7 @@ private fun TwoPick(options: List<String>, index: Int, onPick: (Int) -> Unit) {
         options.forEachIndexed { i, label ->
             val on = i == index
             Text(
-                label, fontSize = 12.sp,
+                label, fontSize = 13.sp,
                 color = if (on) s.ground else s.inkDim,
                 modifier = Modifier
                     .clip(RoundedCornerShape(7.dp))
@@ -4336,7 +4323,7 @@ private fun ChInput(
         ) {
             Text(
                 name(value),
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 color = s.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -4653,7 +4640,7 @@ private fun Desk(
                     Spacer(Modifier.weight(1f))
                     Text(
                         Sleep.mmss(sleepLeft),
-                        fontSize = 21.sp,
+                        fontSize = 22.sp,
                         lineHeight = 24.sp,
                         color = s.flame,
                         fontWeight = FontWeight.Medium,

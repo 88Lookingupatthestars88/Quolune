@@ -211,7 +211,7 @@ fun TopBar(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         verse,
-                        fontSize = 12.sp, color = s.inkDim, lineHeight = 19.sp,
+                        fontSize = 13.sp, color = s.inkDim, lineHeight = 19.sp,
                         fontFamily = s.titleFont,
                     )
                 }
@@ -258,7 +258,7 @@ fun Masthead(
             Spacer(Modifier.height(7.dp))
             Text(
                 word,
-                fontSize = 13.5.sp,
+                fontSize = 13.sp,
                 lineHeight = 21.sp,
                 color = s.inkDim,
                 fontFamily = s.titleFont,
@@ -493,11 +493,11 @@ fun NumBox(
                     digits.toIntOrNull()?.let(onChange)
                 },
                 singleLine = true,
-                textStyle = TextStyle(color = s.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = s.numFont),
+                textStyle = TextStyle(color = s.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, fontFamily = s.numFont),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.width(width - 14.dp)
             )
-            if (suffix != null) Text(suffix, fontSize = 10.sp, color = s.inkFaint)
+            if (suffix != null) Text(suffix, fontSize = 11.sp, color = s.inkFaint)
         }
     }
 }
@@ -764,15 +764,15 @@ fun Ruler(
 
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(label, fontSize = 14.sp, color = s.ink)
+            Text(label, fontSize = 15.sp, color = s.ink)
             Spacer(Modifier.weight(1f))
             Text(
-                format(shown), fontSize = 20.sp, color = s.flame,
+                format(shown), fontSize = 22.sp, color = s.flame,
                 fontWeight = FontWeight.Medium, fontFamily = s.numFont
             )
             if (unit.isNotEmpty()) {
                 Spacer(Modifier.width(2.dp))
-                Text(unit, fontSize = 10.sp, color = s.inkFaint, modifier = Modifier.padding(bottom = 3.dp))
+                Text(unit, fontSize = 11.sp, color = s.inkFaint, modifier = Modifier.padding(bottom = 3.dp))
             }
         }
 
@@ -884,9 +884,9 @@ fun Ruler(
 
         if (low != null || high != null) {
             Row(Modifier.fillMaxWidth().padding(top = 1.dp, start = 40.dp, end = 40.dp)) {
-                Text(low ?: "", fontSize = 9.sp, color = s.inkFaint)
+                Text(low ?: "", fontSize = 11.sp, color = s.inkFaint)
                 Spacer(Modifier.weight(1f))
-                Text(high ?: "", fontSize = 9.sp, color = s.inkFaint)
+                Text(high ?: "", fontSize = 11.sp, color = s.inkFaint)
             }
         }
         if (hint != null) {
@@ -907,7 +907,7 @@ private fun Key(text: String, onClick: () -> Unit) {
             .tap { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(text, fontSize = 16.sp, color = s.ink, fontFamily = s.numFont)
+        Text(text, fontSize = 15.sp, color = s.ink, fontFamily = s.numFont)
     }
 }
 
@@ -960,7 +960,10 @@ fun Rule(modifier: Modifier = Modifier) {
     }
 }
 
-/** 一串小菱格，两头淡、中间实。 */
+/**
+ * 分隔装饰，两头淡、中间实。
+ * 玻璃与纸墨是菱格，磨砂是圆点，科幻是短刻度。
+ */
 @Composable
 fun Ornament(modifier: Modifier = Modifier, count: Int = 23) {
     val s = LocalSkin.current
@@ -978,14 +981,27 @@ fun Ornament(modifier: Modifier = Modifier, count: Int = 23) {
                 2, count - 3 -> 0.55f
                 else -> 1f
             }
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(c, mid - r)
-                lineTo(c + r, mid)
-                lineTo(c, mid + r)
-                lineTo(c - r, mid)
-                close()
+            val col = s.flame.copy(alpha = 0.36f * t)
+            when (s.mat) {
+                Mat.HUD -> drawLine(
+                    s.flame.copy(alpha = 0.30f + 0.35f * t),
+                    Offset(c - gap * 0.20f, mid),
+                    Offset(c + gap * 0.20f, mid),
+                    1.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                Mat.FROST -> drawCircle(col, r * 0.72f, Offset(c, mid))
+                else -> {
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(c, mid - r)
+                        lineTo(c + r, mid)
+                        lineTo(c, mid + r)
+                        lineTo(c - r, mid)
+                        close()
+                    }
+                    drawPath(path, col)
+                }
             }
-            drawPath(path, s.flame.copy(alpha = 0.36f * t))
         }
     }
 }
@@ -1125,7 +1141,7 @@ fun Wheel(
                 ) {
                     Text(
                         "%02d".format(first + i),
-                        fontSize = 18.sp,
+                        fontSize = 15.sp,
                         color = s.ink,
                         fontFamily = s.numFont,
                         maxLines = 1,
@@ -1154,6 +1170,6 @@ fun Wheel(
             }
         }
         Spacer(Modifier.height(2.dp))
-        Text(unit, fontSize = 10.sp, color = s.inkFaint)
+        Text(unit, fontSize = 11.sp, color = s.inkFaint)
     }
 }
