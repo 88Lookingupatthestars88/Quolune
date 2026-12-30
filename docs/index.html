@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Quolune · 一款中国古风开源听书应用</title>
+<meta name="description" content="Quolune 是一款中国古风界面的安卓听书应用，不登录，没广告。">
+<meta name="theme-color" content="#EAE4D8">
+<link rel="icon" href="icon.png">
+<style>
+:root{
+  --bg:#EAE4D8; --spotA:#FAF5EA; --spotB:#EDE4D2;
+  --panel:#F2ECE0; --lift:#F8F2E8; --sink:#E1D8C6;
+  --ink:#221C15; --dim:#6B6152; --faint:#7C7365;
+  --hair:#DDD2BC; --flame:#A63D28; --onflame:#FFF8F2;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#24201A; --spotA:#2A2218; --spotB:#1A1611;
+    --panel:#2C261D; --lift:#352E24; --sink:#1B1813;
+    --ink:#E7DCC7; --dim:#9C8F79; --faint:#837767;
+    --hair:#443A2D; --flame:#D98554; --onflame:#1A0F06;
+  }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{
+  min-height:100vh; min-height:100dvh;
+  display:flex; align-items:center; justify-content:center;
+  font-family:"Noto Serif CJK SC","Noto Serif SC","Source Han Serif SC","Songti SC","STSong",serif;
+  color:var(--ink);
+  background:
+    radial-gradient(120% 70% at 12% 0%, var(--spotA), transparent 60%),
+    radial-gradient(100% 60% at 88% 100%, var(--spotB), transparent 58%),
+    var(--bg);
+}
+/* 纸纹：2% 上下的噪点，跟应用里纸墨的颗粒一致 */
+body::before{
+  content:""; position:fixed; inset:0; pointer-events:none; opacity:.5;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.04'/%3E%3C/svg%3E");
+  mix-blend-mode:multiply;
+}
+main{
+  width:100%; max-width:420px; padding:40px 22px 44px;
+  display:flex; flex-direction:column; align-items:center; gap:26px;
+  position:relative;
+}
+h1{
+  font-size:clamp(46px,13.5vw,64px); font-weight:600; letter-spacing:.04em;
+  line-height:1.05; text-align:center;
+}
+.sub{
+  margin-top:10px; font-size:15px; letter-spacing:.16em; color:var(--dim); text-align:center;
+}
+.orn{ color:var(--flame); width:min(230px,64vw); height:auto; display:block; }
+.dl, .thanks{ width:100%; display:flex; flex-direction:column; align-items:center; gap:16px; }
+.dl h2{
+  font-size:13px; font-weight:500; letter-spacing:.24em; color:var(--dim);
+  text-indent:.24em;
+}
+.btn{
+  display:flex; flex-direction:column; align-items:center; gap:4px;
+  width:min(300px,100%); padding:18px 24px 15px;
+  border-radius:10px; background:var(--flame); color:var(--onflame);
+  text-decoration:none; text-align:center;
+  box-shadow:0 10px 24px -14px rgba(166,61,40,.75), inset 0 1px 0 rgba(255,255,255,.14);
+  transition:transform .12s ease, background .16s ease;
+}
+.btn:hover{ background:#8F321F; }
+.btn:active{ transform:translateY(1px); }
+.btn b{ font-size:21px; font-weight:600; letter-spacing:.08em; text-indent:.08em; }
+.btn span{ font-size:12px; opacity:.82; letter-spacing:.06em; }
+.thanks h2{
+  font-size:18px; font-weight:500; letter-spacing:.06em; line-height:1.65;
+  text-align:center; text-wrap:balance;
+  max-width:19em;
+}
+.btn.line{
+  flex-direction:row; justify-content:center; gap:0; width:auto; min-width:150px; padding:12px 40px;
+  background:var(--panel); color:var(--ink);
+  border:1px solid var(--hair); border-radius:8px; box-shadow:none;
+  font-size:15px; letter-spacing:.30em; text-indent:.30em;
+}
+.btn.line:hover{ border-color:var(--flame); color:var(--flame); background:var(--lift); }
+@media (prefers-color-scheme: dark){
+  .btn:hover{ background:#E89A6E; }
+  .btn.line:hover{ background:var(--lift); }
+  body::before{ mix-blend-mode:screen; opacity:.35; }
+}
+@media (prefers-reduced-motion: reduce){ .btn{ transition:none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Quolune</h1>
+    <p class="sub">一款中国古风开源听书应用</p>
+  </header>
+
+  <svg class="orn" viewBox="0 0 230 10" width="230" height="10" aria-hidden="true"><path d="M5.0 3.10L6.90 5.0L5.0 6.90L3.10 5.0Z" fill="currentColor" fill-opacity="0.043"/><path d="M15.0 3.10L16.90 5.0L15.0 6.90L13.10 5.0Z" fill="currentColor" fill-opacity="0.108"/><path d="M25.0 3.10L26.90 5.0L25.0 6.90L23.10 5.0Z" fill="currentColor" fill-opacity="0.198"/><path d="M35.0 3.10L36.90 5.0L35.0 6.90L33.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M45.0 3.10L46.90 5.0L45.0 6.90L43.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M55.0 3.10L56.90 5.0L55.0 6.90L53.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M65.0 3.10L66.90 5.0L65.0 6.90L63.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M75.0 3.10L76.90 5.0L75.0 6.90L73.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M85.0 3.10L86.90 5.0L85.0 6.90L83.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M95.0 3.10L96.90 5.0L95.0 6.90L93.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M105.0 3.10L106.90 5.0L105.0 6.90L103.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M115.0 3.10L116.90 5.0L115.0 6.90L113.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M125.0 3.10L126.90 5.0L125.0 6.90L123.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M135.0 3.10L136.90 5.0L135.0 6.90L133.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M145.0 3.10L146.90 5.0L145.0 6.90L143.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M155.0 3.10L156.90 5.0L155.0 6.90L153.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M165.0 3.10L166.90 5.0L165.0 6.90L163.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M175.0 3.10L176.90 5.0L175.0 6.90L173.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M185.0 3.10L186.90 5.0L185.0 6.90L183.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M195.0 3.10L196.90 5.0L195.0 6.90L193.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M205.0 3.10L206.90 5.0L205.0 6.90L203.10 5.0Z" fill="currentColor" fill-opacity="0.198"/><path d="M215.0 3.10L216.90 5.0L215.0 6.90L213.10 5.0Z" fill="currentColor" fill-opacity="0.108"/><path d="M225.0 3.10L226.90 5.0L225.0 6.90L223.10 5.0Z" fill="currentColor" fill-opacity="0.043"/></svg>
+
+  <section class="dl">
+    <h2>下载最新版本</h2>
+    <a class="btn" href="download/Quolune-8.6.apk" download>
+      <b>下载 8.6</b>
+      <span>9.4 MB · Android 8.0 以上</span>
+    </a>
+  </section>
+
+  <svg class="orn" viewBox="0 0 230 10" width="230" height="10" aria-hidden="true"><path d="M5.0 3.10L6.90 5.0L5.0 6.90L3.10 5.0Z" fill="currentColor" fill-opacity="0.043"/><path d="M15.0 3.10L16.90 5.0L15.0 6.90L13.10 5.0Z" fill="currentColor" fill-opacity="0.108"/><path d="M25.0 3.10L26.90 5.0L25.0 6.90L23.10 5.0Z" fill="currentColor" fill-opacity="0.198"/><path d="M35.0 3.10L36.90 5.0L35.0 6.90L33.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M45.0 3.10L46.90 5.0L45.0 6.90L43.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M55.0 3.10L56.90 5.0L55.0 6.90L53.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M65.0 3.10L66.90 5.0L65.0 6.90L63.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M75.0 3.10L76.90 5.0L75.0 6.90L73.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M85.0 3.10L86.90 5.0L85.0 6.90L83.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M95.0 3.10L96.90 5.0L95.0 6.90L93.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M105.0 3.10L106.90 5.0L105.0 6.90L103.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M115.0 3.10L116.90 5.0L115.0 6.90L113.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M125.0 3.10L126.90 5.0L125.0 6.90L123.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M135.0 3.10L136.90 5.0L135.0 6.90L133.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M145.0 3.10L146.90 5.0L145.0 6.90L143.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M155.0 3.10L156.90 5.0L155.0 6.90L153.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M165.0 3.10L166.90 5.0L165.0 6.90L163.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M175.0 3.10L176.90 5.0L175.0 6.90L173.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M185.0 3.10L186.90 5.0L185.0 6.90L183.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M195.0 3.10L196.90 5.0L195.0 6.90L193.10 5.0Z" fill="currentColor" fill-opacity="0.360"/><path d="M205.0 3.10L206.90 5.0L205.0 6.90L203.10 5.0Z" fill="currentColor" fill-opacity="0.198"/><path d="M215.0 3.10L216.90 5.0L215.0 6.90L213.10 5.0Z" fill="currentColor" fill-opacity="0.108"/><path d="M225.0 3.10L226.90 5.0L225.0 6.90L223.10 5.0Z" fill="currentColor" fill-opacity="0.043"/></svg>
+
+  <section class="thanks">
+    <h2>感谢你的赞助，让本项目走得越来越远</h2>
+    <a class="btn line" href="https://afdian.com/a/Lookingupatthestars" target="_blank" rel="noopener">支持</a>
+  </section>
+</main>
+</body>
+</html>
